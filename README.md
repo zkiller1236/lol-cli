@@ -29,7 +29,7 @@ Typical game:
 
 ```
 lol lobby draft
-lol roles mid top
+lol mid top
 lol invite SomeFriend
 lol find
 lol accept
@@ -39,6 +39,21 @@ lol spells flash ignite
 lol runes rec              # client's recommended page for your pick/role
 lol skin list / lol skin 3
 ```
+
+Shortcuts - type these without a command, they're read by where you are:
+
+```
+mid top                    # lobby with lane select: your two lanes
+lux mid yone top           # Swiftplay-style lobby: champion + lane per slot ("lux, morde" works too)
+ahri                       # champ select: hover for your ban/pick (lock with `lock` / F6)
+top                        # champ select: ask whoever is top to swap lanes
+accept / decline           # champ select: answer trade / lane / pick-order requests
+```
+
+Nicknames work (mf, tf, j4, asol, morde, yi, mundo, ...).
+
+Custom games: `queues custom`, `lobby 3100 --name My Game --password x`,
+`bot add lux easy team2 mid`, `bot remove lux`, `team 2`, `lobby start`.
 
 Store: `lol store --affordable`, then `lol buy <champion>` shows a preview and
 `lol buy <champion> --yes` actually buys (Blue Essence only).

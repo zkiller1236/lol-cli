@@ -16,9 +16,26 @@ SPELL_ALIASES = {
     "mark": "mark", "clarity": "clarity",
 }
 
+# Common nicknames (normalised) -> normalised champion name.
+CHAMP_NICKNAMES = {
+    "mf": "missfortune", "tf": "twistedfate", "j4": "jarvaniv", "jarvan": "jarvaniv",
+    "asol": "aurelionsol", "yi": "masteryi", "mundo": "drmundo", "nunu": "nunuwillump",
+    "tk": "tahmkench", "tahm": "tahmkench", "gp": "gangplank", "lb": "leblanc", "ez": "ezreal",
+    "cait": "caitlyn", "heimer": "heimerdinger", "fiddle": "fiddlesticks", "kha": "khazix",
+    "k6": "khazix", "rek": "reksai", "vel": "velkoz", "cho": "chogath", "naut": "nautilus",
+    "blitz": "blitzcrank", "malph": "malphite", "morde": "mordekaiser", "trynd": "tryndamere",
+    "xin": "xinzhao", "lee": "leesin", "ww": "warwick", "renata": "renataglasc", "kog": "kogmaw",
+    "cass": "cassiopeia", "voli": "volibear", "noc": "nocturne", "panth": "pantheon",
+    "sej": "sejuani", "liss": "lissandra", "ori": "orianna", "kass": "kassadin", "mord": "mordekaiser",
+    "aatrox": "aatrox", "wu": "wukong", "mumu": "amumu", "kat": "katarina", "ali": "alistar",
+    "seraph": "seraphine", "bel": "belveth", "belveth": "belveth", "ksante": "ksante",
+    "trist": "tristana", "sera": "seraphine", "zil": "zilean", "shaco": "shaco", "eve": "evelynn",
+}
+
 POSITIONS = {
-    "top": "TOP", "jungle": "JUNGLE", "jg": "JUNGLE", "jgl": "JUNGLE", "jungler": "JUNGLE",
-    "mid": "MIDDLE", "middle": "MIDDLE", "bot": "BOTTOM", "bottom": "BOTTOM", "adc": "BOTTOM",
+    "top": "TOP", "toplane": "TOP", "jungle": "JUNGLE", "jg": "JUNGLE", "jgl": "JUNGLE", "jungler": "JUNGLE", "jung": "JUNGLE",
+    "mid": "MIDDLE", "middle": "MIDDLE", "midlane": "MIDDLE", "bot": "BOTTOM", "bottom": "BOTTOM",
+    "adc": "BOTTOM", "ad": "BOTTOM", "carry": "BOTTOM", "marksman": "BOTTOM",
     "sup": "UTILITY", "supp": "UTILITY", "support": "UTILITY", "utility": "UTILITY",
     "fill": "FILL", "any": "FILL", "none": "UNSELECTED", "unselected": "UNSELECTED",
 }
@@ -52,6 +69,16 @@ class Static:
             self._champs = {c["id"]: c for c in data if c["id"] > 0}
         return self._champs
 
+    async def base_champions(self) -> dict[int, dict]:
+        """One entry per champion name (lowest id), hiding mode variants like Jade_Ahri."""
+        if getattr(self, "_base", None) is None:
+            by_name: dict[str, int] = {}
+            for cid, c in sorted((await self.champions()).items()):
+                by_name.setdefault(c["name"], cid)
+            champs = await self.champions()
+            self._base = {cid: champs[cid] for cid in by_name.values()}
+        return self._base
+
     async def champ_name(self, cid: int | None) -> str:
         if not cid:
             return ""
@@ -66,14 +93,18 @@ class Static:
         a similar-looking one you can.
         """
         champs = await self.champions()
-        cid = self._resolve(query, champs)
+        cid = self._resolve(query, await self.base_champions())
         if pool is not None and cid not in pool:
+            # mode variants (e.g. Jade_Ahri, id 60103) share the name; use the one this mode offers
+            variant = [i for i in pool if i in champs and champs[i]["name"] == champs[cid]["name"]]
+            if variant:
+                return variant[0]
             raise ValueError(f"{champs[cid]['name']} isn't available right now "
                              "(not owned, banned, taken, or not in this mode).")
         return cid
 
     @staticmethod
-    def _resolve(query: str, champs: dict[int, dict]) -> int:
+    def _resolve(query: str, champs: dict[int, dict], fuzzy: bool = True) -> int:
         q = norm(query)
         if not q:
             raise ValueError("Which champion?")
@@ -82,6 +113,11 @@ class Static:
         for cid, c in champs.items():
             if q in (norm(c["name"]), norm(c.get("alias", ""))):
                 return cid
+        nick = CHAMP_NICKNAMES.get(q)
+        if nick:
+            for cid, c in champs.items():
+                if norm(c["name"]) == nick:
+                    return cid
         prefix = [cid for cid, c in champs.items()
                   if norm(c["name"]).startswith(q) or norm(c.get("alias", "")).startswith(q)]
         if len(prefix) == 1:
@@ -89,6 +125,8 @@ class Static:
         if len(prefix) > 1:
             names = ", ".join(sorted(champs[c]["name"] for c in prefix))
             raise ValueError(f"'{query}' is ambiguous: {names}.")
+        if not fuzzy:
+            raise ValueError(f"No champion matches '{query}'.")
         names = {cid: norm(c["name"]) for cid, c in champs.items()}
         best = process.extractOne(q, names, scorer=fuzz.ratio, score_cutoff=80)
         if best:

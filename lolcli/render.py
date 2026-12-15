@@ -64,15 +64,26 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
         parts.append(Text(f"Lobby: {title}", style="bold"))
         t = Table(expand=False)
         t.add_column("Player")
-        t.add_column("Roles")
+        if gc.get("showPositionSelector"):
+            t.add_column("Roles")
         for m in lob.get("members", []):
-            roles = ""
+            row = [await who(m)]
             if gc.get("showPositionSelector"):
-                roles = (f"{POSITION_LABEL.get(m.get('firstPositionPreference', ''), '-')} / "
-                         f"{POSITION_LABEL.get(m.get('secondPositionPreference', ''), '-')}")
-            t.add_row(await who(m), roles)
+                row.append(f"{POSITION_LABEL.get(m.get('firstPositionPreference', ''), '-')} / "
+                           f"{POSITION_LABEL.get(m.get('secondPositionPreference', ''), '-')}")
+            t.add_row(*row)
         parts.append(t)
 
+    if gc.get("showQuickPlaySlotSelection"):
+        slots = (lob.get("localMember") or {}).get("playerSlots") or []
+        line = Text("Your picks: ")
+        for i, sl in enumerate(slots, 1):
+            champ = (await st.champ_name(sl.get("championId")) if st else str(sl.get("championId"))) or "no champion"
+            if i > 1:
+                line.append("   ")
+            line.append(f"{i}. {champ}", style="bold" if sl.get("championId") else "dim")
+            line.append(f" ({POSITION_LABEL.get(sl.get('positionPreference') or '', '-')})")
+        parts.append(line)
     pending = [i for i in lob.get("invitations", []) if i.get("state") == "Pending"]
     if pending:
         parts.append(Text("Invited: " + ", ".join(i.get("toSummonerName") or str(i.get("toSummonerId"))

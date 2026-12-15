@@ -259,7 +259,7 @@ class LolApp(App):
             from ..api import champselect as cs
             self.session = await cs.session(self.lcu)
             await self._slow_refresh()
-            champs = await self.gd.champions()
+            champs = await self.gd.base_champions()
             self.word_pool = sorted({c["name"].replace(" ", "").replace("'", "").replace(".", "")
                                      for c in champs.values()})
         except (ClientNotRunning, LCUError):

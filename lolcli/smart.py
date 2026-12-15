@@ -1,0 +1,199 @@
+"""Context-aware input: anything that isn't a command is read by where you are.
+
+    Lobby with lane select:   "mid", "mid top", "middle, support"   -> roles
+    Swiftplay-style lobby:    "lux, mordekaiser", "lux morde", "lux mid morde top"
+                              -> champion (and lane) for each slot
+    Champ select:             "ahri"  -> hover it for your current ban/pick (never locks)
+                              "ahri"  in ARAM with Ahri on the bench -> take her
+                              "top"   -> ask whoever is top to swap lanes with you
+"""
+from __future__ import annotations
+
+import re
+
+from .api import champselect as cs
+from .api import gameflow, lobby
+from .data.static import POSITION_LABEL, POSITIONS, Static
+
+
+class NotUnderstood(Exception):
+    pass
+
+
+async def parse(st: Static, words: list[str]) -> list[tuple[str, object]]:
+    """Split free text into ("lane", POS) and ("champ", id) items, in order.
+
+    Champion names may span several words ("lee sin", "miss fortune"); commas
+    are optional separators. Raises NotUnderstood if a word isn't either.
+    """
+    champs = await st.base_champions()
+    tokens: list[str | None] = []
+    for chunk in re.split(r"[,;/]+", " ".join(words)):
+        tokens += [t for t in chunk.split() if t] + [None]  # None = hard separator
+    items: list[tuple[str, object]] = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t is None:
+            i += 1
+            continue
+        if t.lower() in POSITIONS:
+            items.append(("lane", POSITIONS[t.lower()]))
+            i += 1
+            continue
+        # longest run of words (up to a separator / lane word) that names one champion
+        end = i
+        while end < len(tokens) and tokens[end] is not None and tokens[end].lower() not in POSITIONS:
+            end += 1
+        single_err = None
+        for j in range(min(end, i + 4), i, -1):
+            phrase = " ".join(tokens[i:j])
+            try:
+                cid = Static._resolve(phrase, champs, fuzzy=(j - i == 1))
+            except ValueError as e:
+                if j == i + 1:
+                    single_err = str(e)
+                continue
+            items.append(("champ", cid))
+            i = j
+            break
+        else:
+            raise NotUnderstood(t, single_err)
+    return items
+
+
+def _pairs(items: list[tuple[str, object]]) -> list[dict]:
+    """Group into slots: a champion, optionally with a lane before or after it."""
+    slots: list[dict] = []
+    pending_lane = None
+    for kind, val in items:
+        if kind == "champ":
+            slots.append({"champ": val, "lane": pending_lane})
+            pending_lane = None
+        else:
+            if slots and slots[-1]["lane"] is None and pending_lane is None:
+                slots[-1]["lane"] = val
+            else:
+                pending_lane = val
+    return slots
+
+
+DEFAULT_SPELLS = {"JUNGLE": (11, 4), "UTILITY": (4, 3), "BOTTOM": (4, 7), "TOP": (4, 12), "MIDDLE": (4, 14)}
+
+
+async def handle(ctx, argv: list[str]):
+    """Interpret free text by client state. Returns output or raises NotUnderstood/ValueError."""
+    from .commands import UsageError, _pick_or_ban  # local import: commands imports us
+
+    try:
+        items = await parse(ctx.static, argv)
+    except NotUnderstood as e:
+        word, why = e.args[0], (e.args[1] if len(e.args) > 1 else None)
+        if why and "ambiguous" in why:
+            raise UsageError(why)
+        raise UsageError(f"'{word}' isn't a command, lane or champion. Try `help`.")
+    if not items:
+        raise UsageError("Try `help`.")
+    lanes = [v for k, v in items if k == "lane"]
+    champs = [v for k, v in items if k == "champ"]
+    phase = await gameflow.phase(ctx.lcu)
+
+    # ---------------------------------------------------------- champ select
+    if phase == "ChampSelect":
+        s = await cs.session(ctx.lcu) or {}
+        if len(champs) == 1 and not lanes:
+            cid = champs[0]
+            bench = {b.get("championId") for b in s.get("benchChampions") or []}
+            if s.get("benchEnabled") and cid in bench:
+                await cs.bench_swap(ctx.lcu, cid)
+                return f"Took {await ctx.static.champ_name(cid)} from the bench."
+            kind = "ban" if cs.my_action(s, "ban", in_progress_only=True) else "pick"
+            out = await _pick_or_ban(ctx, kind, str(cid), lock=False)
+            return out + "  (`lock` / F6 to lock in)"
+        if len(lanes) == 1 and not champs:
+            return await request_lane_swap(ctx, s, lanes[0])
+        raise UsageError("In champ select: type one champion to hover it, or one lane to ask for a lane swap.")
+
+    lob = await lobby.get(ctx.lcu)
+    if not lob:
+        raise UsageError("Not in a lobby or champ select. Make one with `lobby <queue>`.")
+    gc = lob.get("gameConfig", {})
+
+    # ------------------------------------------------- swiftplay-style slots
+    if gc.get("showQuickPlaySlotSelection"):
+        slots = await lobby.player_slots(ctx.lcu)
+        if champs:
+            from .api import store
+            have = await store.champions_owned(ctx.lcu)
+            for cid in champs:
+                info = have.get(cid, {})
+                if not ((info.get("ownership") or {}).get("owned") or info.get("freeToPlay")):
+                    raise UsageError(f"You don't own {await ctx.static.champ_name(cid)} "
+                                     "and it isn't free this week.")
+            wanted = _pairs(items)
+            if len(wanted) > max(len(slots), 2):
+                raise UsageError(f"This queue has {max(len(slots), 2)} champion slots.")
+            for idx, w in enumerate(wanted):
+                while len(slots) <= idx:
+                    slots.append({"championId": 0, "skinId": 0, "positionPreference": "UNSELECTED",
+                                  "perks": "", "spell1": 0, "spell2": 0})
+                slot = dict(slots[idx])
+                slot["championId"] = w["champ"]
+                slot["skinId"] = w["champ"] * 1000
+                if w["lane"]:
+                    slot["positionPreference"] = w["lane"]
+                slots[idx] = fix_spells(slot)
+        else:
+            for idx, lane in enumerate(lanes[:max(len(slots), 2)]):
+                slots[idx] = fix_spells(dict(slots[idx], positionPreference=lane))
+        await lobby.set_player_slots(ctx.lcu, slots)
+        desc = []
+        for i, sl in enumerate(slots, 1):
+            name = await ctx.static.champ_name(sl.get("championId")) or "no champion"
+            desc.append(f"slot {i}: {name} ({POSITION_LABEL.get(sl.get('positionPreference', ''), '-')})")
+        return "; ".join(desc)
+
+    # ------------------------------------------------------ lane-select lobby
+    if gc.get("showPositionSelector"):
+        if champs:
+            raise UsageError("This queue picks champions in champ select - set lanes here (e.g. `mid top`).")
+        first = lanes[0]
+        second = lanes[1] if len(lanes) > 1 else ("UNSELECTED" if first == "FILL" else "FILL")
+        await lobby.set_positions(ctx.lcu, first, second)
+        return f"Roles: {POSITION_LABEL[first]} / {POSITION_LABEL[second]}"
+
+    raise UsageError("This lobby has no lane or champion selection before the game.")
+
+
+SMITE = 11
+
+
+def fix_spells(slot: dict) -> dict:
+    """Keep summoner spells legal for the slot's lane: jungle needs Smite, others can't have it."""
+    lane = slot.get("positionPreference")
+    spells = {slot.get("spell1"), slot.get("spell2")}
+    if not slot.get("spell1") or not slot.get("spell2") \
+            or (lane == "JUNGLE") != (SMITE in spells):
+        slot["spell1"], slot["spell2"] = DEFAULT_SPELLS.get(lane, (4, 14))
+    return slot
+
+
+async def request_lane_swap(ctx, s: dict, lane: str) -> str:
+    from .commands import UsageError
+
+    me = cs.my_player(s)
+    if (me.get("assignedPosition") or "").upper() == lane:
+        raise UsageError(f"You're already {POSITION_LABEL.get(lane, lane)}.")
+    mate = next((p for p in s.get("myTeam", [])
+                 if (p.get("assignedPosition") or "").upper() == lane), None)
+    if not mate:
+        raise UsageError(f"Nobody on your team is assigned {POSITION_LABEL.get(lane, lane)}.")
+    swap = next((w for w in s.get("positionSwaps") or [] if w.get("cellId") == mate.get("cellId")), None)
+    if not swap:
+        raise UsageError("Lane swaps aren't possible with them right now.")
+    if swap.get("state") == "RECEIVED":
+        await cs.swap_respond(ctx.lcu, "position-swaps", swap["id"], True)
+        return f"They'd already asked - accepted, you're now {POSITION_LABEL.get(lane, lane)}."
+    await cs.swap_request(ctx.lcu, "position-swaps", swap["id"])
+    return f"Asked to swap to {POSITION_LABEL.get(lane, lane)} (`lane cancel` to withdraw)."
+

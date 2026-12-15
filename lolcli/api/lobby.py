@@ -253,7 +253,22 @@ def explain_restrictions(lob: dict, puuid_names: dict[str, str] | None = None) -
     for r in lob.get("restrictions") or []:
         code = r.get("restrictionCode", "UnknownRestriction")
         if code.startswith("QP"):
-            text = "Swiftplay picks incomplete - choose champions/roles with `slot`"
+            scarce = ", ".join(s.title().replace("Utility", "Support").replace("Middle", "Mid")
+                               .replace("Bottom", "Bot") for s in lob.get("scarcePositions") or [])
+            text = {
+                "QPPlayerScarcePositionCoverageRestriction":
+                    f"One of your slots must be a role the queue is short on ({scarce or 'see client'})",
+                "QPScarcePositionsNotAvailableRestriction": "No short-on roles available - try other roles",
+                "QPPlayerPositionCoverageRestriction": "Pick two different roles for your slots",
+                "QPInvalidPositionSelectionRestriction": "Pick a role for each slot",
+                "QPPlayerChampionCoverageRestriction": "Pick a champion for each slot",
+                "QPInvalidChampionSelectionRestriction": "One of your slot champions isn't valid",
+                "QPInvalidNumberOfPlayerSlotsRestriction": "Fill both slots",
+                "QPPartyPositionCoverageRestriction": "Your party's roles overlap too much",
+                "QPPartyChampionCoverageRestriction": "Your party picked the same champions",
+            }.get(code, "Slot picks incomplete")
+            if "Coverage" in code or "Position" in code:
+                text += " - e.g. `lux mid morde top`"
         else:
             text = RESTRICTION_TEXT.get(code) or re.sub(r"(?<!^)(?=[A-Z])", " ", code).replace(" Restriction", "")
         who = [names.get(s, "") for s in r.get("summonerIds") or []]

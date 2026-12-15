@@ -93,7 +93,8 @@ async def dispatch(ctx: Ctx, argv: list[str]):
     name = ALIASES.get(argv[0].lower(), argv[0].lower())
     cmd = REGISTRY.get(name)
     if not cmd:
-        raise UsageError(f"Unknown command '{argv[0]}'. Try `help`.")
+        from . import smart
+        return await smart.handle(ctx, list(argv))
     return await cmd.func(ctx, list(argv[1:]))
 
 
@@ -116,6 +117,15 @@ async def cmd_help(ctx: Ctx, args: list[str]):
         t.add_row(Text(g, style="bold underline"), "")
         for c in cmds:
             t.add_row(Text("  " + (c.usage or c.name)), Text(c.help))
+    t.add_row(Text("Shortcuts (no command needed)", style="bold underline"), "")
+    for usage, text in (
+        ("  mid top / middle, support", "Lobby: set your lanes"),
+        ("  lux mid morde top / lux, mf", "Swiftplay-style lobby: champion (+lane) per slot"),
+        ("  ahri", "Champ select: hover for your ban/pick (`lock`/F6 locks); ARAM: take from bench"),
+        ("  top", "Champ select: ask whoever is top to swap lanes"),
+        ("  accept / decline", "Champ select: answer incoming trade/lane/pick-order requests"),
+    ):
+        t.add_row(Text(usage), Text(text))
     return t
 
 
@@ -260,7 +270,8 @@ async def cmd_lobby(ctx: Ctx, args):
                                      "or not be open for you")
         raise UsageError(f"The client refused to make a {lobby.label(q)} ({q['id']}) lobby "
                          f"({e.message}): {why}.")
-    hint = "  Set roles with `roles <first> <second>`." if q.get("showPositionSelector") else ""
+    hint = ("  Type your lanes, e.g. `mid top`." if q.get("showPositionSelector") else
+            "  Type your picks, e.g. `lux mid yone top`." if q.get("showQuickPlaySlotSelection") else "")
     return f"Lobby created: {lobby.label(q)} ({q['id']}).{hint}"
 
 
@@ -351,11 +362,14 @@ async def cmd_roles(ctx: Ctx, args):
     return f"Roles: {POSITION_LABEL[first]} / {POSITION_LABEL[second]}"
 
 
-@command("slot", "slot <1|2> <champion> [role] [skin#]",
-         "Pre-queue champion pick for modes that ask for one (Swiftplay etc.) - experimental",
+@command("slot", "slot <1|2> <champion> [role]",
+         "Swiftplay-style champion slots (or just type `lux mid morde top`)",
          group="Lobby & queue")
 async def cmd_slot(ctx: Ctx, args):
     need(args, 2, "slot <1|2> <champion> [role]")
+    if not args[0].isdigit():
+        from . import smart
+        return await smart.handle(ctx, list(args))
     idx = int(args[0]) - 1
     champ = await ctx.static.champ_id(args[1])
     slots = await lobby.player_slots(ctx.lcu)
@@ -415,14 +429,36 @@ async def cmd_cancel(ctx, args):
     return await cmd_queue(ctx, ["stop"])
 
 
-@command("accept", "accept", "Accept the ready check", group="Lobby & queue", aliases=("a",))
+async def _respond_swaps(ctx: Ctx, accept: bool) -> str | None:
+    """In champ select, accept/decline answers incoming trade / lane / pick-order requests."""
+    s = await cs.session(ctx.lcu)
+    if not s:
+        return None
+    done = []
+    for key, url, label in (("trades", "champion-swaps", "champion trade"),
+                            ("positionSwaps", "position-swaps", "lane swap"),
+                            ("pickOrderSwaps", "pick-order-swaps", "pick-order swap")):
+        for w in s.get(key) or []:
+            if w.get("state") == "RECEIVED":
+                await cs.swap_respond(ctx.lcu, url, w["id"], accept)
+                done.append(label)
+    if not done:
+        raise UsageError("No incoming swap requests to answer.")
+    return f"{'Accepted' if accept else 'Declined'}: " + ", ".join(done)
+
+
+@command("accept", "accept", "Accept the ready check (in champ select: accept swap requests)", group="Lobby & queue", aliases=("a",))
 async def cmd_accept(ctx: Ctx, args):
+    if await gameflow.phase(ctx.lcu) == "ChampSelect":
+        return await _respond_swaps(ctx, True)
     await lobby.accept(ctx.lcu)
     return "Accepted."
 
 
-@command("decline", "decline", "Decline the ready check", group="Lobby & queue")
+@command("decline", "decline", "Decline the ready check (in champ select: decline swap requests)", group="Lobby & queue")
 async def cmd_decline(ctx: Ctx, args):
+    if await gameflow.phase(ctx.lcu) == "ChampSelect":
+        return await _respond_swaps(ctx, False)
     await lobby.decline(ctx.lcu)
     return "Declined."
 
