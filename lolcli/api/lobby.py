@@ -1,6 +1,8 @@
 """Lobbies, queueing, roles, ready check."""
 from __future__ import annotations
 
+import re
+
 from ..lcu import LCU, LCUError
 
 # Shortcut -> candidate queue ids, first one that's joinable wins (ids move
@@ -93,8 +95,15 @@ async def create(lcu: LCU, queue_id: int) -> dict:
     return await lcu.post("/lol-lobby/v2/lobby", {"queueId": queue_id})
 
 
+def safe_lobby_name(name: str) -> str:
+    """The client rejects punctuation such as apostrophes (INVALID_LOBBY_NAME)."""
+    clean = re.sub(r"[^A-Za-z0-9 ]", "", name)
+    return re.sub(r" +", " ", clean).strip()[:30] or "Custom Game"
+
+
 async def create_custom(lcu: LCU, q: dict, name: str, password: str = "") -> dict:
     """Custom-game lobby built from a custom queue's own settings."""
+    name = safe_lobby_name(name)
     body = {
         "isCustom": True,
         "customGameLobby": {
@@ -118,18 +127,12 @@ async def create_custom(lcu: LCU, q: dict, name: str, password: str = "") -> dic
         return await lcu.post("/lol-lobby/v2/lobby", {**body, "queueId": q["id"]})
 
 
-async def create_practice_tool(lcu: LCU, name: str = "lol-cli practice") -> dict:
-    return await lcu.post("/lol-lobby/v2/lobby", {
-        "isCustom": True,
-        "customGameLobby": {
-            "lobbyName": name,
-            "lobbyPassword": "",
-            "configuration": {
-                "gameMode": "PRACTICETOOL", "gameMutator": "", "gameServerRegion": "",
-                "mapId": 11, "mutators": {"id": 1}, "spectatorPolicy": "AllAllowed", "teamSize": 1,
-            },
-        },
-    })
+async def create_practice_tool(lcu: LCU, name: str = "Practice Tool", team_size: int = 1) -> dict:
+    """Practice Tool lobby, built from the client's own Practice Tool custom queue."""
+    qs = [q for q in await queues(lcu) if q.get("gameMode") == "PRACTICETOOL" and kind(q) == "custom"]
+    if not qs:
+        raise ValueError("The client isn't offering a Practice Tool queue right now.")
+    return await create_custom(lcu, dict(qs[0], numPlayersPerTeam=team_size), name)
 
 
 async def start_custom(lcu: LCU) -> None:

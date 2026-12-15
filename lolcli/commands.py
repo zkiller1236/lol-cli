@@ -63,15 +63,22 @@ def take_flag(args: list[str], *names: str) -> bool:
     return hit
 
 
-def take_opt(args: list[str], name: str) -> str | None:
-    if name in args:
-        i = args.index(name)
-        if i + 1 >= len(args):
-            raise UsageError(f"{name} needs a value")
-        val = args[i + 1]
-        del args[i:i + 2]
-        return val
-    return None
+def take_opt(args: list[str], name: str, greedy: bool = False) -> str | None:
+    """Remove `name value` from args. greedy: value runs until the next --option."""
+    if name not in args:
+        return None
+    i = args.index(name)
+    j = i + 1
+    if greedy:
+        while j < len(args) and not args[j].startswith("--"):
+            j += 1
+    else:
+        j = min(i + 2, len(args))
+    if j == i + 1:
+        raise UsageError(f"{name} needs a value")
+    val = " ".join(args[i + 1:j])
+    del args[i:j]
+    return val
 
 
 def need(args: list[str], n: int, usage: str) -> None:
@@ -186,7 +193,7 @@ async def cmd_queues(ctx: Ctx, args):
     return t
 
 
-@command("lobby", "lobby [<queue>|practice|leave|start]",
+@command("lobby", "lobby [<queue> [--name N] [--password P] | practice [multi] | leave | start]",
          "Show the lobby, create one (queue id, name or shortcut; custom-game queues work too), "
          "Practice Tool, leave, or start a custom",
          group="Lobby & queue")
@@ -208,22 +215,34 @@ async def cmd_lobby(ctx: Ctx, args):
         await lobby.leave(ctx.lcu)
         return "Left the lobby."
     if sub in ("practice", "practicetool", "pt"):
-        await lobby.create_practice_tool(ctx.lcu)
-        return "Practice Tool lobby created. `lobby start` to go to champ select."
+        size = 5 if take_flag(args, "--multi", "multi") else 1
+        await lobby.create_practice_tool(ctx.lcu, team_size=size)
+        return ("Practice Tool lobby created" + (" (up to 5 per team)" if size > 1 else "") +
+                ". `lobby start` to go to champ select.")
     if sub == "start":
         await lobby.start_custom(ctx.lcu)
         return "Starting champ select."
+    name = take_opt(args, "--name", greedy=True)
+    password = take_opt(args, "--password") or ""
     q = await lobby.resolve_queue(ctx.lcu, " ".join(args))
     try:
         if lobby.kind(q) == "custom":
-            me = await gameflow.me(ctx.lcu)
-            await lobby.create_custom(ctx.lcu, q, f"{me.get('gameName') or 'lol-cli'}'s game")
-            return (f"Custom lobby created: {lobby.label(q)} ({q['id']}). "
-                    "`invite <friend>`, then `lobby start`.")
+            if not name:
+                me = await gameflow.me(ctx.lcu)
+                name = f"{me.get('gameName') or 'lolcli'} game"
+            await lobby.create_custom(ctx.lcu, q, name, password)
+            return (f"Custom lobby '{lobby.safe_lobby_name(name)}' created: {lobby.label(q)} ({q['id']})"
+                    f"{' with a password' if password else ''}. `invite <friend>`, then `lobby start`.")
         await lobby.create(ctx.lcu, q["id"])
     except LCUError as e:
-        raise UsageError(f"The client refused to make a {lobby.label(q)} ({q['id']}) lobby: {e.message}. "
-                         "It may need a different account level, a full premade, or not be open for you.")
+        reasons = {
+            "INVALID_LOBBY_NAME": "the lobby name isn't allowed - try `--name <letters and numbers>`",
+            "INVALID_PASSWORD": "the password isn't allowed",
+        }
+        why = reasons.get(e.message, "it may need a higher account level, a full premade, "
+                                     "or not be open for you")
+        raise UsageError(f"The client refused to make a {lobby.label(q)} ({q['id']}) lobby "
+                         f"({e.message}): {why}.")
     hint = "  Set roles with `roles <first> <second>`." if q.get("showPositionSelector") else ""
     return f"Lobby created: {lobby.label(q)} ({q['id']}).{hint}"
 
