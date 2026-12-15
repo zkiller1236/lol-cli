@@ -45,7 +45,8 @@ Shortcuts - type these without a command, they're read by where you are:
 ```
 mid top                    # lobby with lane select: your two lanes
 lux mid yone top           # Swiftplay-style lobby: champion + lane per slot ("lux, morde" works too)
-ahri                       # champ select: hover for your ban/pick (lock with `lock` / F6)
+ahri                       # champ select: hover for your ban/pick
+ahri                       # ...same champion again locks it in (or `lock` / F6)
 top                        # champ select: ask whoever is top to swap lanes
 accept / decline           # champ select: answer trade / lane / pick-order requests
 ```

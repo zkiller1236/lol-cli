@@ -97,3 +97,25 @@ async def swap_respond(lcu: LCU, kind: str, swap_id: int, accept: bool) -> None:
 
 async def swap_cancel(lcu: LCU, kind: str, swap_id: int) -> None:
     await lcu.post(f"{CS}/session/{kind}/{swap_id}/cancel")
+
+
+def banned_ids(s: dict) -> set[int]:
+    b = s.get("bans") or {}
+    ids = set(b.get("myTeamBans") or []) | set(b.get("theirTeamBans") or [])
+    ids |= {a.get("championId") for a in all_actions(s)
+            if a.get("type") == "ban" and a.get("completed")}
+    return {i for i in ids if i}
+
+
+def locked_ids(s: dict, exclude_cell: int | None = None) -> set[int]:
+    """Champions already locked in by anyone (except exclude_cell)."""
+    ids = {a.get("championId") for a in all_actions(s)
+           if a.get("type") == "pick" and a.get("completed") and a.get("actorCellId") != exclude_cell}
+    for p in (s.get("myTeam") or []) + (s.get("theirTeam") or []):
+        if p.get("cellId") != exclude_cell and p.get("championId"):
+            ids.add(p["championId"])
+    return {i for i in ids if i}
+
+
+def find_action(s: dict, action_id: int) -> dict | None:
+    return next((a for a in all_actions(s) if a.get("id") == action_id), None)

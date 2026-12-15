@@ -121,7 +121,7 @@ async def cmd_help(ctx: Ctx, args: list[str]):
     for usage, text in (
         ("  mid top / middle, support", "Lobby: set your lanes"),
         ("  lux mid morde top / lux, mf", "Swiftplay-style lobby: champion (+lane) per slot"),
-        ("  ahri", "Champ select: hover for your ban/pick (`lock`/F6 locks); ARAM: take from bench"),
+        ("  ahri  (again: ahri)", "Champ select: hover for your ban/pick; same name again locks it in"),
         ("  top", "Champ select: ask whoever is top to swap lanes"),
         ("  accept / decline", "Champ select: answer incoming trade/lane/pick-order requests"),
     ):
@@ -489,20 +489,42 @@ async def cmd_cs(ctx: Ctx, args):
     return await render.champ_select(await _session(ctx), ctx.static)
 
 
-async def _pick_or_ban(ctx: Ctx, kind: str, query: str, lock: bool) -> str:
+async def _pick_or_ban(ctx: Ctx, kind: str, query: str, lock: bool, lock_if_same: bool = False) -> str:
+    """Hover (and optionally lock) a ban/pick, then re-read champ select to confirm it happened.
+
+    lock_if_same: typing the champion you're already hovering locks it in.
+    """
     s = await _session(ctx)
     action = cs.my_action(s, kind)
     if not action:
         raise UsageError(f"You have no {kind} to make.")
-    pool = await (cs.bannable(ctx.lcu) if kind == "ban" else cs.pickable(ctx.lcu))
-    champ = await ctx.static.champ_id(query, pool or None)
+    champ = await ctx.static.champ_id(query)  # resolve the name first (never silently swap)
     name = await ctx.static.champ_name(champ)
-    await cs.hover(ctx.lcu, action["id"], champ)
+    if champ in cs.banned_ids(s):
+        raise UsageError(f"{name} is already banned.")
+    if champ in cs.locked_ids(s, exclude_cell=cs.my_cell(s)):
+        raise UsageError(f"{name} is already {'picked' if kind == 'pick' else 'locked in by someone'}.")
+    pool = await (cs.bannable(ctx.lcu) if kind == "ban" else cs.pickable(ctx.lcu))
+    if pool:
+        champ = await ctx.static.champ_id(str(champ), pool)  # maps mode variants, rejects unavailable
+    if lock_if_same and action.get("isInProgress") and action.get("championId") == champ:
+        lock = True
+    if action.get("championId") != champ:
+        await cs.hover(ctx.lcu, action["id"], champ)
+        after = cs.find_action(await _session(ctx), action["id"]) or {}
+        if after.get("championId") != champ:
+            raise UsageError(f"The client didn't accept {name} for your {kind} "
+                             f"(it may be banned, taken or not allowed here).")
     if not lock:
-        return f"Hovering {name}."
+        tail = "  Type it again, `lock` or F6 to lock in." if action.get("isInProgress") else \
+               f"  (not your {kind} turn yet)"
+        return f"Hovering {name} for your {kind}.{tail}"
     if not action.get("isInProgress"):
-        return f"Hovering {name} - it's not your {kind} turn yet; `lock` when it is."
+        return f"Hovering {name} - it's not your {kind} turn yet; lock in when it is."
     await cs.complete(ctx.lcu, action["id"])
+    after = cs.find_action(await _session(ctx), action["id"]) or {}
+    if not after.get("completed") or after.get("championId") != champ:
+        raise UsageError(f"The client didn't lock {name} in - check `cs`.")
     return f"{'Banned' if kind == 'ban' else 'Locked in'} {name}."
 
 
@@ -544,7 +566,11 @@ async def cmd_lock(ctx: Ctx, args):
     if not a.get("championId"):
         raise UsageError(f"Hover a champion first (`{'ban' if a['type'] == 'ban' else 'hover'} <name>`).")
     await cs.complete(ctx.lcu, a["id"])
-    return f"Locked {a['type']}: {await ctx.static.champ_name(a['championId'])}."
+    after = cs.find_action(await _session(ctx), a["id"]) or {}
+    name = await ctx.static.champ_name(a["championId"])
+    if not after.get("completed"):
+        raise UsageError(f"The client didn't lock {name} in - check `cs`.")
+    return f"{'Banned' if a['type'] == 'ban' else 'Locked in'} {name}."
 
 
 @command("spells", "spells <spell1> <spell2>", "Set summoner spells (flash, ignite, tp, ...)",

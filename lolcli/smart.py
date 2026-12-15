@@ -108,8 +108,8 @@ async def handle(ctx, argv: list[str]):
                 await cs.bench_swap(ctx.lcu, cid)
                 return f"Took {await ctx.static.champ_name(cid)} from the bench."
             kind = "ban" if cs.my_action(s, "ban", in_progress_only=True) else "pick"
-            out = await _pick_or_ban(ctx, kind, str(cid), lock=False)
-            return out + "  (`lock` / F6 to lock in)"
+            # first time hovers; the same champion again locks it in
+            return await _pick_or_ban(ctx, kind, str(cid), lock=False, lock_if_same=True)
         if len(lanes) == 1 and not champs:
             return await request_lane_swap(ctx, s, lanes[0])
         raise UsageError("In champ select: type one champion to hover it, or one lane to ask for a lane swap.")
