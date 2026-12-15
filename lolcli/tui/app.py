@@ -21,6 +21,7 @@ from textual.widget import Widget
 from textual.suggester import Suggester
 from textual.widgets import Footer, Input, Static
 
+from .. import aliases as user_aliases
 from .. import clipboard, render
 from ..api import gameflow, honor, lobby, social, store
 from ..commands import ALIASES, REGISTRY, Ctx, UsageError, dispatch
@@ -29,8 +30,33 @@ from ..lcu import LCU, ClientNotRunning, LCUError
 from ..lcu.events import EventStream
 
 
+ARG_WORDS = ["top", "jungle", "mid", "bot", "adc", "support", "fill", "start", "stop", "leave",
+             "skip", "accept", "decline", "cancel", "list", "add", "remove", "rec", "use", "practice",
+             "draft", "blind", "aram", "ranked", "flex", "swift", "arena", "status", "enemy", "topfrag",
+             "none", "random", "easy", "medium", "intro", "spells", "--name", "--password", "--overwrite"]
+
+
+def completions(app: "LolApp", value: str) -> tuple[str, list[str]]:
+    """(text before the last word, candidates for the last word), best first."""
+    head, _, tok = value.rpartition(" ")
+    low = tok.lower()
+    if not low:
+        return head, []
+    if head.strip():
+        pool = list(app.word_pool) + ARG_WORDS
+    else:
+        pool = list(REGISTRY) + list(ALIASES) + list(user_aliases.load())
+    seen, out = set(), []
+    for cand in sorted(pool, key=lambda c: (len(c), c.lower())):
+        k = cand.lower()
+        if k.startswith(low) and k not in seen:
+            seen.add(k)
+            out.append(cand)
+    return head, out
+
+
 class TokenSuggester(Suggester):
-    """Completes the last word: command names first, then champion/friend names."""
+    """Ghost text for the last word: command names first, then champion/friend names."""
 
     def __init__(self, app: "LolApp"):
         super().__init__(use_cache=False, case_sensitive=True)
@@ -39,22 +65,24 @@ class TokenSuggester(Suggester):
     async def get_suggestion(self, value: str) -> str | None:
         if not value or value.endswith(" "):
             return None
-        head, _, tok = value.rpartition(" ")
-        low = tok.lower()
-        pool = (list(REGISTRY) + list(ALIASES)) if not head else self.lol.word_pool
-        for cand in sorted(pool, key=len):
-            if cand.lower().startswith(low) and cand.lower() != low:
+        head, cands = completions(self.lol, value)
+        tok = value.rpartition(" ")[2].lower()
+        for cand in cands:
+            if cand.lower() != tok:
                 return (head + " " if head else "") + cand
         return None
 
 
 class CommandInput(Input):
-    BINDINGS = [Binding("up", "hist(-1)", show=False), Binding("down", "hist(1)", show=False)]
+    BINDINGS = [Binding("up", "hist(-1)", show=False), Binding("down", "hist(1)", show=False),
+                Binding("tab", "complete(1)", show=False, priority=True),
+                Binding("shift+tab", "complete(-1)", show=False, priority=True)]
 
     def __init__(self, **kw):
         super().__init__(**kw)
         self.history: list[str] = []
         self.pos = 0
+        self._cycle: tuple[str, list[str], int, str] | None = None   # head, cands, idx, value we set
 
     def action_hist(self, step: int) -> None:
         if not self.history:
@@ -62,6 +90,23 @@ class CommandInput(Input):
         self.pos = max(0, min(len(self.history), self.pos + step))
         self.value = self.history[self.pos] if self.pos < len(self.history) else ""
         self.cursor_position = len(self.value)
+
+    def action_complete(self, step: int) -> None:
+        """Tab: complete the last word; Tab again cycles the other matches (Shift+Tab back)."""
+        if self._cycle and self.value == self._cycle[3]:
+            head, cands, idx, _ = self._cycle
+            idx = (idx + step) % len(cands)
+        else:
+            head, cands = completions(self.app, self.value)
+            if not cands:
+                self._cycle = None
+                self.app.bell()
+                return
+            idx = 0 if step > 0 else len(cands) - 1
+        new = (head + " " if head else "") + cands[idx] + " "
+        self._cycle = (head, cands, idx, new) if len(cands) > 1 else None
+        self.value = new
+        self.cursor_position = len(new)
 
 
 LAYOUT_FILE = Path(os.environ.get("APPDATA") or Path.home()) / "lol-cli" / "tui.json"
