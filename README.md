@@ -84,3 +84,19 @@ Debug: `lol api GET /lol-gameflow/v1/session`, `python tools/dump_endpoints.py p
 - Per-champion presets (runes/spells/skin)
 - Loot / Orange Essence crafting, full chat client
 - Linux (Wine) client discovery
+
+## Use at your own risk
+
+lol-cli only does what you tell it to: no auto-accept, no auto-queue, no hidden
+information, no game file changes. Tools built on the client's local API
+(Blitz, Porofessor, ...) are generally tolerated, but Riot gives no guarantee
+for third-party tools. It is Windows-only for now.
+
+## License
+
+MIT - see [LICENSE](LICENSE).
+
+lol-cli isn't endorsed by Riot Games and doesn't reflect the views or opinions
+of Riot Games or anyone officially involved in producing or managing Riot Games
+properties. Riot Games, and all associated properties are trademarks or
+registered trademarks of Riot Games, Inc.
