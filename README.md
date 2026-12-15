@@ -59,6 +59,10 @@ found match it declines the match (that one can give a queue penalty), in champ
 select it declines swap requests. Commands check the client's state first and
 explain instead of sending requests that would fail.
 
+After a game, `honor` (or `commend`) lists who you can honor; pick by nickname,
+champion, lane or stat: `honor top frag`, `honor jg`, `honor lux`, `honor windboy`,
+`honor enemy mid`, `honor dmg`, `honor kda`, `honor 3`; `honor skip` to pass.
+
 Your own shortcuts (saved in %APPDATA%\lol-cli\aliases.json):
 
 ```

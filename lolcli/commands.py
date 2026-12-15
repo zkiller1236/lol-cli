@@ -19,7 +19,7 @@ from rich.text import Text
 from . import aliases as user_aliases
 from . import render
 from .api import champselect as cs
-from .api import gameflow, lobby, perks, social, store
+from .api import gameflow, honor, lobby, perks, social, store
 from .data.static import POSITION_LABEL, POSITIONS, Static, position
 from .lcu import LCU, LCUError
 
@@ -629,6 +629,48 @@ async def cmd_again(ctx: Ctx, args):
         raise UsageError("`again` works after a game ends.")
     await gameflow.play_again(ctx.lcu)
     return "Back to the lobby."
+
+
+@command("honor", "honor [<name | champion | lane | top frag | #> | skip]",
+         "Post-game: honor (commend) a player - e.g. `honor top frag`, `honor jg`, `honor lux`, `honor enemy mid`",
+         group="Lobby & queue", aliases=("commend", "hon"))
+async def cmd_honor(ctx: Ctx, args):
+    b = await honor.ballot(ctx.lcu)
+    if not b:
+        phase = await gameflow.phase(ctx.lcu)
+        if phase in ("WaitingForStats", "PreEndOfGame"):
+            raise UsageError("The honor vote isn't open yet - try again in a moment.")
+        if phase == "EndOfGame":
+            raise UsageError("The honor vote is over for this game.")
+        raise UsageError("Honor opens on the post-game screen after a matchmade game "
+                         "(not customs, practice tool, Arena or TFT).")
+    cands = await honor.candidates(ctx.lcu, ctx.static, b)
+    left = honor.votes_left(b)
+    if not args:
+        return render.honor_ballot(cands, left)
+    if args[0].lower() in ("skip", "done", "none", "submit", "finish"):
+        if left <= 0 and b.get("honoredPlayers"):
+            return "Already done - your honor vote was sent."
+        await honor.submit(ctx.lcu)
+        return "Honor ballot submitted." if b.get("honoredPlayers") else "Skipped honor."
+    if left <= 0:
+        raise UsageError("You've used your honor vote(s) for this game.")
+    try:
+        c = honor.select(cands, list(args), await ctx.static.base_champions())
+    except honor.NoMatch as e:
+        raise UsageError(str(e)) from None
+    if c.honored:
+        raise UsageError(f"You already honored {c.label()}.")
+    await honor.vote(ctx.lcu, c.puuid)
+    left -= 1
+    extra = ""
+    words = "".join(args).lower().replace(" ", "")
+    if words in honor.STAT_PICKS or words.removeprefix("enemy") in honor.STAT_PICKS:
+        extra = f" - {c.kda_text}" if c.kda_text else ""
+    if left <= 0:
+        await honor.submit(ctx.lcu)
+        return f"Honored {c.label()}{extra}."
+    return f"Honored {c.label()}{extra}. {left} vote{'s' if left != 1 else ''} left (`honor skip` to finish)."
 
 
 # ---------------------------------------------------------------- champ select

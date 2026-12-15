@@ -208,3 +208,25 @@ def friends_table(fs: list[dict], online_only: bool = True) -> Table:
         style = {"chat": "green", "away": "yellow", "dnd": "red"}.get(f.get("availability"), "dim")
         t.add_row(display_name(f), Text(f.get("availability", ""), style=style), activity)
     return t
+
+
+def honor_ballot(cands, votes: int) -> Text:
+    """Post-game honor list: numbered, allies then enemies, with K/D/A when known."""
+    out = Text("Honor a player", style="bold")
+    out.append(f"  ({votes} vote{'s' if votes != 1 else ''} left)\n" if votes else "  (no votes left)\n",
+               style="dim")
+    last_side = None
+    for i, c in enumerate(cands, 1):
+        if c.enemy != last_side:
+            out.append(("Enemy team\n" if c.enemy else "Your team\n"), style="bold red" if c.enemy else "bold blue")
+            last_side = c.enemy
+        out.append(f" {i:>2}  ", style="bold cyan")
+        out.append(f"{c.champ:<14}", style="bold")
+        out.append(f"{POSITION_LABEL.get(c.role, c.role.title() if c.role else '-'):<8}")
+        out.append(f"{c.kda_text:<10}", style="dim")
+        out.append(c.name)
+        if c.honored:
+            out.append("  honored", style="bold green")
+        out.append("\n")
+    out.append("`honor <name | champ | lane | top frag | #>`, `honor skip` to finish", style="dim")
+    return out

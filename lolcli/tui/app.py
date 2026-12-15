@@ -22,7 +22,7 @@ from textual.suggester import Suggester
 from textual.widgets import Footer, Input, Static
 
 from .. import clipboard, render
-from ..api import gameflow, lobby, social, store
+from ..api import gameflow, honor, lobby, social, store
 from ..commands import ALIASES, REGISTRY, Ctx, UsageError, dispatch
 from ..data.static import Static as GameData
 from ..lcu import LCU, ClientNotRunning, LCUError
@@ -331,7 +331,7 @@ class LolApp(App):
 
     # ------------------------------------------------------------- render
     async def _tick(self) -> None:
-        live = self.phase in ("ChampSelect", "Matchmaking", "ReadyCheck")
+        live = self.phase in ("ChampSelect", "Matchmaking", "ReadyCheck", "PreEndOfGame")
         if self._dirty or live:
             self._dirty = False
             try:
@@ -376,6 +376,10 @@ class LolApp(App):
                     parts.append(Text("Game is waiting for you - `reconnect`.", style="yellow"))
             elif self.phase in ("WaitingForStats", "PreEndOfGame", "EndOfGame"):
                 parts.append(Text("Game over. `again` to return to the lobby.", style="cyan"))
+                b = await honor.ballot(self.lcu)
+                if b:
+                    parts.append(render.honor_ballot(await honor.candidates(self.lcu, self.gd, b),
+                                                     honor.votes_left(b)))
             elif self.lobby:
                 parts.append(await render.lobby(self.lobby, "", self.gd, await lobby.member_names(self.lcu, self.lobby)))
                 parts.append(Text("F5 find match · type lanes (`mid top`) or picks · `invite <friend>` · `lobby leave`",
