@@ -374,6 +374,18 @@ DIFF_LABEL = {"RSINTRO": "intro", "INTRO": "intro", "RSBEGINNER": "beginner", "E
               "RSINTERMEDIATE": "intermediate", "MEDIUM": "medium", "HARD": "hard", "RSDOOMBOTS": "doom"}
 
 
+@command("leave", "leave", "Leave the lobby (also stops the queue)", group="Lobby & queue",
+         aliases=("exit",))
+async def cmd_leave(ctx: Ctx, args):
+    phase = await gameflow.phase(ctx.lcu)
+    if phase == "ChampSelect":
+        raise UsageError("You're in champ select - leaving now is a dodge. Close the client "
+                         "(`ux show`, then quit) if you really mean it.")
+    if phase in ("InProgress", "GameStart", "Reconnect"):
+        raise UsageError("You're in a game.")
+    return await cmd_lobby(ctx, ["leave"])
+
+
 @command("bot", "bot add [champ|random] [easy|medium] [team1|team2] [lane] | bot remove <champ> | bot list",
          "Custom games: add/remove bots", group="Lobby & queue")
 async def cmd_bot(ctx: Ctx, args):
