@@ -107,7 +107,9 @@ async def handle(ctx, argv: list[str]):
             if s.get("benchEnabled") and cid in bench:
                 await cs.bench_swap(ctx.lcu, cid)
                 return f"Took {await ctx.static.champ_name(cid)} from the bench."
-            kind = "ban" if cs.my_action(s, "ban", in_progress_only=True) else "pick"
+            # PLANNING is for declaring your pick; bans only open in BAN_PICK
+            banning = cs.my_action(s, "ban", in_progress_only=True) and cs.phase(s) != "PLANNING"
+            kind = "ban" if banning else "pick"
             # first time hovers; the same champion again locks it in
             return await _pick_or_ban(ctx, kind, str(cid), lock=False, lock_if_same=True)
         if len(lanes) == 1 and not champs:

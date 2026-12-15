@@ -1,7 +1,10 @@
 """Champion select: picks, bans, spells, skins, trades, bench."""
 from __future__ import annotations
 
+import json
+import tempfile
 import time
+from pathlib import Path
 
 from ..lcu import LCU
 
@@ -52,20 +55,30 @@ def phase(s: dict) -> str:
     return (s.get("timer") or {}).get("phase", "")
 
 
-async def pickable(lcu: LCU) -> set[int]:
-    return set(await lcu.get(f"{CS}/pickable-champion-ids") or [])
+def _pool(ids) -> set[int] | None:
+    """None = unrestricted. The client sends [-1] (e.g. in custom games) to mean "anything"."""
+    ids = set(ids or [])
+    if not ids or any(i <= 0 for i in ids):
+        return None
+    return ids
 
 
-async def bannable(lcu: LCU) -> set[int]:
-    return set(await lcu.get(f"{CS}/bannable-champion-ids") or [])
+async def pickable(lcu: LCU) -> set[int] | None:
+    return _pool(await lcu.get(f"{CS}/pickable-champion-ids"))
+
+
+async def bannable(lcu: LCU) -> set[int] | None:
+    return _pool(await lcu.get(f"{CS}/bannable-champion-ids"))
 
 
 async def hover(lcu: LCU, action_id: int, champion_id: int) -> None:
     await lcu.patch(f"{CS}/session/actions/{action_id}", {"championId": champion_id})
 
 
-async def complete(lcu: LCU, action_id: int) -> None:
-    await lcu.post(f"{CS}/session/actions/{action_id}/complete")
+async def complete(lcu: LCU, action_id: int, champion_id: int) -> None:
+    """Lock in. POST .../complete answers 204 but does nothing on current patches;
+    PATCH with completed:true is what actually locks."""
+    await lcu.patch(f"{CS}/session/actions/{action_id}", {"championId": champion_id, "completed": True})
 
 
 async def set_selection(lcu: LCU, **fields) -> None:
@@ -119,3 +132,29 @@ def locked_ids(s: dict, exclude_cell: int | None = None) -> set[int]:
 
 def find_action(s: dict, action_id: int) -> dict | None:
     return next((a for a in all_actions(s) if a.get("id") == action_id), None)
+
+
+# ---- "type it again to lock": remember the last hover made *during your turn*.
+# Each `lol` command is its own process, so this lives in a small temp file.
+_HOVER_FILE = Path(tempfile.gettempdir()) / "lol-cli-last-hover.json"
+
+
+def remember_hover(s: dict, action_id: int, champion_id: int, on_turn: bool) -> None:
+    try:
+        _HOVER_FILE.write_text(json.dumps({
+            "game": s.get("gameId") or s.get("id"), "action": action_id,
+            "champion": champion_id, "on_turn": on_turn, "at": time.time(),
+        }), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def hovered_this_turn(s: dict, action_id: int, champion_id: int) -> bool:
+    """True if you hovered this exact champion for this action while it was your turn."""
+    try:
+        h = json.loads(_HOVER_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (h.get("game") == (s.get("gameId") or s.get("id")) and h.get("action") == action_id
+            and h.get("champion") == champion_id and h.get("on_turn") is True
+            and time.time() - h.get("at", 0) < 120)

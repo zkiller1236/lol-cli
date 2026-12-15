@@ -170,11 +170,11 @@ async def champ_select(s: dict, st: Static) -> Group:
     await fill(theirs, s.get("theirTeam", []), False)
 
     bans = s.get("bans") or {}
-    ally_bans = [await st.champ_name(c) for c in bans.get("myTeamBans", []) if c]
-    enemy_bans = [await st.champ_name(c) for c in bans.get("theirTeamBans", []) if c]
+    ally_bans = [await st.champ_name(c) for c in bans.get("myTeamBans", []) if c and c > 0]
+    enemy_bans = [await st.champ_name(c) for c in bans.get("theirTeamBans", []) if c and c > 0]
     if not ally_bans and not enemy_bans:  # some modes only expose bans through actions
         for a in acts:
-            if a.get("type") == "ban" and a.get("completed") and a.get("championId"):
+            if a.get("type") == "ban" and a.get("completed") and (a.get("championId") or 0) > 0:
                 (ally_bans if a.get("isAllyAction") else enemy_bans).append(await st.champ_name(a["championId"]))
     ban_line = Text(f"Bans  you: {', '.join(ally_bans) or '-'}   them: {', '.join(enemy_bans) or '-'}")
 

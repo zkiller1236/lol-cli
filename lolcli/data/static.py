@@ -172,8 +172,8 @@ class Static:
 
     async def perk_name(self, pid: int) -> str:
         p = (await self.perks()).get(pid)
-        return p["name"] if p else f"#{pid}"
+        return p["name"] if p else ("-" if not pid or pid < 0 else f"#{pid}")
 
     async def style_name(self, sid: int) -> str:
         s = (await self.styles()).get(sid)
-        return s["name"] if s else f"#{sid}"
+        return s["name"] if s else ("-" if not sid or sid < 0 else f"#{sid}")

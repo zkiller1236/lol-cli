@@ -498,6 +498,9 @@ async def _pick_or_ban(ctx: Ctx, kind: str, query: str, lock: bool, lock_if_same
     action = cs.my_action(s, kind)
     if not action:
         raise UsageError(f"You have no {kind} to make.")
+    if kind == "ban" and cs.phase(s) == "PLANNING":
+        raise UsageError("Bans open after the planning phase - for now you can declare your pick "
+                         "(just type the champion).")
     champ = await ctx.static.champ_id(query)  # resolve the name first (never silently swap)
     name = await ctx.static.champ_name(champ)
     if champ in cs.banned_ids(s):
@@ -507,21 +510,26 @@ async def _pick_or_ban(ctx: Ctx, kind: str, query: str, lock: bool, lock_if_same
     pool = await (cs.bannable(ctx.lcu) if kind == "ban" else cs.pickable(ctx.lcu))
     if pool:
         champ = await ctx.static.champ_id(str(champ), pool)  # maps mode variants, rejects unavailable
-    if lock_if_same and action.get("isInProgress") and action.get("championId") == champ:
+    # typing the same champion again locks it - but only if the first hover was on
+    # this turn (a pick declared during planning must not lock on the first try)
+    if lock_if_same and action.get("isInProgress") and action.get("championId") == champ \
+            and cs.hovered_this_turn(s, action["id"], champ):
         lock = True
-    if action.get("championId") != champ:
-        await cs.hover(ctx.lcu, action["id"], champ)
-        after = cs.find_action(await _session(ctx), action["id"]) or {}
-        if after.get("championId") != champ:
-            raise UsageError(f"The client didn't accept {name} for your {kind} "
-                             f"(it may be banned, taken or not allowed here).")
+    if action.get("championId") != champ or not lock:
+        if action.get("championId") != champ:
+            await cs.hover(ctx.lcu, action["id"], champ)
+            after = cs.find_action(await _session(ctx), action["id"]) or {}
+            if after.get("championId") != champ:
+                raise UsageError(f"The client didn't accept {name} for your {kind} "
+                                 f"(it may be banned, taken or not allowed here).")
+        cs.remember_hover(s, action["id"], champ, bool(action.get("isInProgress")))
     if not lock:
         tail = "  Type it again, `lock` or F6 to lock in." if action.get("isInProgress") else \
                f"  (not your {kind} turn yet)"
         return f"Hovering {name} for your {kind}.{tail}"
     if not action.get("isInProgress"):
         return f"Hovering {name} - it's not your {kind} turn yet; lock in when it is."
-    await cs.complete(ctx.lcu, action["id"])
+    await cs.complete(ctx.lcu, action["id"], champ)
     after = cs.find_action(await _session(ctx), action["id"]) or {}
     if not after.get("completed") or after.get("championId") != champ:
         raise UsageError(f"The client didn't lock {name} in - check `cs`.")
@@ -551,8 +559,7 @@ async def cmd_ban(ctx: Ctx, args):
         a = cs.my_action(s, "ban", in_progress_only=True)
         if not a:
             raise UsageError("It's not your ban turn.")
-        await cs.hover(ctx.lcu, a["id"], 0)
-        await cs.complete(ctx.lcu, a["id"])
+        await cs.complete(ctx.lcu, a["id"], -1)
         return "Skipped ban."
     return await _pick_or_ban(ctx, "ban", " ".join(args), lock=True)
 
@@ -565,7 +572,7 @@ async def cmd_lock(ctx: Ctx, args):
         raise UsageError("It's not your turn.")
     if not a.get("championId"):
         raise UsageError(f"Hover a champion first (`{'ban' if a['type'] == 'ban' else 'hover'} <name>`).")
-    await cs.complete(ctx.lcu, a["id"])
+    await cs.complete(ctx.lcu, a["id"], a["championId"])
     after = cs.find_action(await _session(ctx), a["id"]) or {}
     name = await ctx.static.champ_name(a["championId"])
     if not after.get("completed"):
@@ -593,7 +600,11 @@ async def cmd_skin(ctx: Ctx, args):
     for sk in skins:
         flat.append(sk)
         flat.extend(dict(c, name=f"  {c.get('name')}", isChroma=True) for c in sk.get("childSkins", []))
+    if not skins:
+        raise UsageError("Skins show up once you've locked in a champion.")
     usable = [sk for sk in flat if sk.get("unlocked") and not sk.get("disabled")]
+    if len(usable) <= 1 and (not args or args[0] == "list"):
+        return f"You only have the default {skins[0].get('name', 'skin')} skin for this champion."
     if not args or args[0] == "list":
         t = Table(title="Skins you can use", title_justify="left")
         t.add_column("#")
@@ -602,13 +613,15 @@ async def cmd_skin(ctx: Ctx, args):
             t.add_row(str(i), sk.get("name", ""))
         return t
     q = " ".join(args)
-    if q.isdigit() and 1 <= int(q) <= len(usable):
+    if q.isdigit():
+        if not 1 <= int(q) <= len(usable):
+            raise UsageError(f"Pick a number from 1 to {len(usable)} (`skin list`).")
         pick = usable[int(q) - 1]
     else:
         ql = q.lower()
         hits = [sk for sk in usable if ql in sk.get("name", "").lower()]
         if not hits:
-            raise UsageError(f"No owned skin matches '{q}'. `skin list` to see them.")
+            raise UsageError(f"No skin you own matches '{q}'. `skin list` shows the ones you can use.")
         pick = hits[0]
     await cs.set_selection(ctx.lcu, selectedSkinId=pick["id"])
     return f"Skin: {pick.get('name', '').strip()}"
