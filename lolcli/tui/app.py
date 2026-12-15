@@ -6,14 +6,18 @@ Nothing here acts on its own; every action comes from a key or a command.
 """
 from __future__ import annotations
 
+import json
+import os
 import shlex
+from pathlib import Path
 
 
 from rich.console import Group
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Container, VerticalScroll
+from textual.widget import Widget
 from textual.suggester import Suggester
 from textual.widgets import Footer, Input, RichLog, Static
 
@@ -60,13 +64,43 @@ class CommandInput(Input):
         self.cursor_position = len(self.value)
 
 
+LAYOUT_FILE = Path(os.environ.get("APPDATA") or Path.home()) / "lol-cli" / "tui.json"
+PANES = ("both", "view", "log")
+
+
+class Divider(Widget):
+    """Drag me to resize the live view and the log."""
+
+    def render(self) -> str:
+        return ""
+
+    def on_mouse_down(self, event) -> None:
+        self.capture_mouse()
+        self.add_class("-drag")
+        event.stop()
+
+    def on_mouse_move(self, event) -> None:
+        if self.has_class("-drag"):
+            self.app.drag_divider(event.screen_x, event.screen_y)
+
+    def on_mouse_up(self, event) -> None:
+        if self.has_class("-drag"):
+            self.release_mouse()
+            self.remove_class("-drag")
+            self.app.save_layout()
+
+
 class LolApp(App):
     TITLE = "lol-cli"
     CSS = """
     #top { height: 1; background: $boost; padding: 0 1; }
-    #main { height: 1fr; }
-    #viewbox { width: 3fr; border: round $primary; padding: 0 1; }
-    #log { width: 2fr; border: round $secondary; }
+    #main { height: 1fr; layout: horizontal; }
+    #main.stacked { layout: vertical; }
+    #viewbox { border: round $primary; padding: 0 1; }
+    #log { border: round $secondary; }
+    Divider { width: 1; height: 1fr; background: $panel; }
+    #main.stacked Divider { width: 1fr; height: 1; }
+    Divider:hover, Divider.-drag { background: $accent; }
     #cmd { dock: bottom; }
     """
     BINDINGS = [
@@ -78,6 +112,12 @@ class LolApp(App):
         Binding("f7", "run('cs')", "champ select"),
         Binding("f8", "run('friends')", "friends"),
         Binding("f9", "toggle_ux", "client window"),
+        Binding("f10", "cycle_panes", "panes"),
+        Binding("f12", "toggle_stacked", "side/stack"),
+        Binding("alt+left", "nudge(-1)", show=False, priority=True),
+        Binding("alt+right", "nudge(1)", show=False, priority=True),
+        Binding("alt+up", "nudge(-1)", show=False, priority=True),
+        Binding("alt+down", "nudge(1)", show=False, priority=True),
         Binding("ctrl+q", "quit", "quit"),
     ]
 
@@ -99,12 +139,19 @@ class LolApp(App):
         self.word_pool: list[str] = []
         self.ux_hidden = False
         self._dirty = True
+        # split = size of the live view in cells (width side-by-side, height stacked); None = 60%
+        self.layout_state = {"stacked": False, "split": None, "panes": "both"}
+        try:
+            self.layout_state.update(json.loads(LAYOUT_FILE.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
 
     def compose(self) -> ComposeResult:
         yield Static(id="top")
-        with Horizontal(id="main"):
+        with Container(id="main"):
             with VerticalScroll(id="viewbox"):
                 yield Static(id="view")
+            yield Divider()
             yield RichLog(id="log", wrap=True, markup=False, highlight=False)
         yield CommandInput(id="cmd", placeholder="command (help, lobby draft, roles mid top, pick ahri, ...)  Tab/-> completes",
                            suggester=TokenSuggester(self))
@@ -125,7 +172,69 @@ class LolApp(App):
         self.query_one("#log", RichLog).write(Text("Type `help` for commands. F2 accepts a match - "
                                                    "nothing is ever accepted for you.", style="dim"))
         self.query_one("#cmd", Input).focus()
+        self.apply_layout()
         self._render_top()
+
+    # --------------------------------------------------------------- layout
+    def apply_layout(self) -> None:
+        st = self.layout_state
+        main = self.query_one("#main")
+        view = self.query_one("#viewbox")
+        log = self.query_one("#log")
+        div = self.query_one(Divider)
+        main.set_class(bool(st["stacked"]), "stacked")
+        panes = st["panes"] if st["panes"] in PANES else "both"
+        view.display = panes in ("both", "view")
+        log.display = panes in ("both", "log")
+        div.display = panes == "both"
+        size = f"{st['split']}" if st["split"] and panes == "both" else ("3fr" if panes == "both" else "1fr")
+        if st["stacked"]:
+            view.styles.width, view.styles.height = "1fr", size
+            log.styles.width, log.styles.height = "1fr", "2fr" if size == "3fr" else "1fr"
+        else:
+            view.styles.height, view.styles.width = "1fr", size
+            log.styles.height, log.styles.width = "1fr", "2fr" if size == "3fr" else "1fr"
+
+    def _clamp_split(self, n: int) -> int:
+        region = self.query_one("#main").region
+        total = region.height if self.layout_state["stacked"] else region.width
+        lo = 4 if self.layout_state["stacked"] else 20
+        return max(lo, min(total - lo, n))
+
+    def drag_divider(self, screen_x: int, screen_y: int) -> None:
+        region = self.query_one("#main").region
+        n = (screen_y - region.y) if self.layout_state["stacked"] else (screen_x - region.x)
+        self.layout_state["split"] = self._clamp_split(n)
+        self.apply_layout()
+
+    def save_layout(self) -> None:
+        try:
+            LAYOUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            LAYOUT_FILE.write_text(json.dumps(self.layout_state), encoding="utf-8")
+        except OSError:
+            pass
+
+    def action_nudge(self, direction: int) -> None:
+        st = self.layout_state
+        if st["panes"] != "both":
+            return
+        view = self.query_one("#viewbox").region
+        current = st["split"] or (view.height if st["stacked"] else view.width)
+        st["split"] = self._clamp_split(current + direction * (2 if st["stacked"] else 4))
+        self.apply_layout()
+        self.save_layout()
+
+    def action_cycle_panes(self) -> None:
+        st = self.layout_state
+        st["panes"] = PANES[(PANES.index(st["panes"]) + 1) % len(PANES)] if st["panes"] in PANES else "both"
+        self.apply_layout()
+        self.save_layout()
+
+    def action_toggle_stacked(self) -> None:
+        self.layout_state["stacked"] = not self.layout_state["stacked"]
+        self.layout_state["split"] = None  # sizes don't carry over between orientations
+        self.apply_layout()
+        self.save_layout()
 
     async def on_unmount(self) -> None:
         await self.lcu.close()

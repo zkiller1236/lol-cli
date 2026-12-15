@@ -20,6 +20,7 @@ pip install -e E:\lol-cli
 lol launch                 # start League via the Riot Client (log in there)
 lol ux hide                # close the client window, backend keeps running
 lol tui                    # live view + command bar (F2 accept, F5 find/cancel, F6 lock)
+                           # drag the divider or Alt+arrows to resize, F10 hide a pane, F12 side-by-side/stacked
 lol watch                  # notify-only event feed with terminal bell
 lol help                   # all commands
 ```
