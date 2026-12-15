@@ -11,7 +11,8 @@ use-at-your-own-risk, and endpoints can change with any patch.
 ## Install
 
 ```
-pip install -e E:\lol-cli
+git clone https://github.com/zkiller1236/lol-cli
+pip install -e lol-cli
 ```
 
 ## Use
@@ -91,6 +92,14 @@ lol-cli only does what you tell it to: no auto-accept, no auto-queue, no hidden
 information, no game file changes. Tools built on the client's local API
 (Blitz, Porofessor, ...) are generally tolerated, but Riot gives no guarantee
 for third-party tools. It is Windows-only for now.
+
+## AI-assisted project
+
+I used AI to create almost everything here. However, this does not mean that
+the project is of poor quality. Almost every feature has been tested and proven
+to work (except skins), many bugs were fixed, many features were added for QoL
+and more. If you do find any problems, bugs or potential improvements, pull
+requests and issues are always welcome.
 
 ## License
 
