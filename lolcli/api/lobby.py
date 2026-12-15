@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 
 from ..lcu import LCU, LCUError
 
@@ -176,3 +177,131 @@ async def accept(lcu: LCU) -> None:
 
 async def decline(lcu: LCU) -> None:
     await lcu.post("/lol-matchmaking/v1/ready-check/decline")
+
+
+# ------------------------------------------------------------------ names
+_name_cache: dict[str, str] = {}
+
+
+async def member_names(lcu: LCU, lob: dict) -> dict[str, str]:
+    """puuid -> "Name#TAG" for the humans in *your own lobby* (the client shows these
+    names anyway; lobby members just no longer carry them in the payload)."""
+    out = {}
+    for m in lob.get("members", []):
+        pu = m.get("puuid")
+        if not pu or m.get("isBot"):
+            continue
+        if pu not in _name_cache:
+            try:
+                s = await lcu.get(f"/lol-summoner/v2/summoners/puuid/{pu}", allow_404=True) or {}
+                if s.get("gameName"):
+                    _name_cache[pu] = f"{s['gameName']}#{s.get('tagLine', '')}".rstrip("#")
+            except LCUError:
+                pass
+        if pu in _name_cache:
+            out[pu] = _name_cache[pu]
+    return out
+
+
+# ------------------------------------------------------------- restrictions
+RESTRICTION_TEXT = {
+    "TeamSizeRestriction": "Invalid team sizes for this game type",
+    "TeamMinSizeRestriction": "Not enough players for this queue",
+    "TeamMaxSizeRestriction": "Too many players for this queue",
+    "TeamHighMMRMaxSizeRestriction": "Party too big for this rank",
+    "TeamDivisionRestriction": "Party ranks are too far apart",
+    "TeamSkillRestriction": "Party skill gap is too large",
+    "FullPartyUnranked": "A full party of unranked players can't queue this",
+    "PlayerLevelRestriction": "Account level too low for this queue",
+    "PlayerMinLevelRestriction": "Account level too low for this queue",
+    "PlayerMaxLevelRestriction": "Account level too high for this queue",
+    "PlayerAvailableChampionRestriction": "Not enough champions owned for this queue",
+    "PrerequisiteQueuesNotPlayedRestriction": "Play the required games first",
+    "MinNormalGamesForRankedRestriction": "Play more normal games before ranked",
+    "LOLNewPlayerRestriction": "New-player restriction for this queue",
+    "TFTNewPlayerRestriction": "New-player restriction for this queue",
+    "PlayerDodgeRestriction": "Dodge penalty timer",
+    "PlayerLeaverBustedRestriction": "Leaver penalty (low priority queue)",
+    "PlayerLeaverQueueLockoutRestriction": "Leaver queue lockout",
+    "PlayerReadyCheckFailRestriction": "Missed ready checks - short queue lockout",
+    "PlayerTimedRestriction": "Temporary queue restriction",
+    "PlayerQueueSuspendedRestriction": "Queue suspended for this account",
+    "PlayerRankedSuspensionRestriction": "Ranked suspended for this account",
+    "PlayerBannedRestriction": "Account is banned from this queue",
+    "PlayerDisruptiveGameplayLockoutRestriction": "Disruptive-gameplay lockout",
+    "PlayerInGameRestriction": "A party member is still in a game",
+    "PlayerBingeRestriction": "Play-time limit reached",
+    "PlayerTimePlayedRestriction": "Play-time limit reached",
+    "PlayerMinorRestriction": "Play-time limit for minors",
+    "PlayerRankSoloOnlyRestriction": "This rank can only queue solo",
+    "QueueDisabled": "This queue is disabled right now",
+    "QueueUnsupported": "This queue isn't supported",
+    "GameVersionMismatch": "A party member's client is on a different version",
+    "GameVersionMissing": "Game version missing - client may need an update",
+    "SeasonVersionLockout": "Season lockout - queue closed for the season change",
+    "TooManyIncompleteSubteamsRestriction": "Too many incomplete duos/teams",
+}
+
+
+def explain_restrictions(lob: dict, puuid_names: dict[str, str] | None = None) -> list[str]:
+    """Human-readable reasons the lobby can't queue/start, naming who's affected."""
+    puuid_names = puuid_names or {}
+    names = {m.get("summonerId"): (puuid_names.get(m.get("puuid")) or m.get("gameName")
+                                   or m.get("summonerName") or "someone")
+             for m in lob.get("members", [])}
+    out = []
+    for r in lob.get("restrictions") or []:
+        code = r.get("restrictionCode", "UnknownRestriction")
+        if code.startswith("QP"):
+            text = "Swiftplay picks incomplete - choose champions/roles with `slot`"
+        else:
+            text = RESTRICTION_TEXT.get(code) or re.sub(r"(?<!^)(?=[A-Z])", " ", code).replace(" Restriction", "")
+        who = [names.get(s, "") for s in r.get("summonerIds") or []]
+        who = [w for w in who if w]
+        args = {k: v for k, v in (r.get("restrictionArgs") or {}).items() if v not in ("", None)}
+        if code == "TeamSizeRestriction" and lob.get("gameConfig", {}).get("isCustom"):
+            text += " - add players or bots (`bot add`)"
+        elif args:
+            text += " (" + ", ".join(f"{k}: {v}" for k, v in args.items()) + ")"
+        if who and len(who) < len(names):
+            text += f" - {', '.join(who)}"
+        out.append(text)
+    return out
+
+
+# --------------------------------------------------------- custom games
+async def available_bots(lcu: LCU) -> list[dict]:
+    return await lcu.get("/lol-lobby/v2/lobby/custom/available-bots") or []
+
+
+BOT_LANES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
+
+
+def bots_in(lob: dict) -> list[tuple[str, dict]]:
+    """(team "100"/"200", bot) for every bot in a custom lobby (bots aren't in `members`)."""
+    gc = lob.get("gameConfig", {})
+    return [(team, m) for team, key in (("100", "customTeam100"), ("200", "customTeam200"))
+            for m in gc.get(key) or [] if m.get("isBot")]
+
+
+async def add_bot(lcu: LCU, champion_id: int, difficulty: str, team: str, position: str | None = None) -> str:
+    """Add a bot; the client needs a real lane and a fresh uuid. Returns the lane used."""
+    if not position:
+        lob = await get(lcu) or {}
+        used = {m.get("botPosition") for t, m in bots_in(lob) if t == team}
+        position = next((p for p in BOT_LANES if p not in used), "MIDDLE")
+    await lcu.post("/lol-lobby/v1/lobby/custom/bots", {
+        "championId": champion_id, "botDifficulty": difficulty, "teamId": team,
+        "position": position, "botUuid": str(uuid.uuid4()),
+    })
+    return position
+
+
+async def remove_bot(lcu: LCU, team: str, bot: dict) -> None:
+    # bots have no internal name any more; the client accepts the uuid in that slot
+    u = bot.get("botUuid") or bot.get("botId")
+    await lcu.delete(f"/lol-lobby/v1/lobby/custom/bots/{u}/{u}/{team}")
+
+
+async def switch_team(lcu: LCU, team: str) -> None:
+    await lcu.post(f"/lol-lobby/v2/lobby/team/{team}")

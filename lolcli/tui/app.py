@@ -19,9 +19,9 @@ from textual.binding import Binding
 from textual.containers import Container, VerticalScroll
 from textual.widget import Widget
 from textual.suggester import Suggester
-from textual.widgets import Footer, Input, RichLog, Static
+from textual.widgets import Footer, Input, Static
 
-from .. import render
+from .. import clipboard, render
 from ..api import gameflow, lobby, social, store
 from ..commands import ALIASES, REGISTRY, Ctx, UsageError, dispatch
 from ..data.static import Static as GameData
@@ -107,6 +107,7 @@ class LolApp(App):
         Binding("f1", "run('help')", "help"),
         Binding("f2", "run('accept')", "accept"),
         Binding("f3", "run('decline')", "decline"),
+        Binding("f4", "copy_last", "copy output"),
         Binding("f5", "toggle_queue", "find/cancel"),
         Binding("f6", "run('lock')", "lock in"),
         Binding("f7", "run('cs')", "champ select"),
@@ -138,6 +139,7 @@ class LolApp(App):
         self.invites: list[dict] = []
         self.word_pool: list[str] = []
         self.ux_hidden = False
+        self.last_output = ""
         self._dirty = True
         # split = size of the live view in cells (width side-by-side, height stacked); None = 60%
         self.layout_state = {"stacked": False, "split": None, "panes": "both"}
@@ -152,7 +154,7 @@ class LolApp(App):
             with VerticalScroll(id="viewbox"):
                 yield Static(id="view")
             yield Divider()
-            yield RichLog(id="log", wrap=True, markup=False, highlight=False)
+            yield VerticalScroll(id="log")
         yield CommandInput(id="cmd", placeholder="command (help, lobby draft, roles mid top, pick ahri, ...)  Tab/-> completes",
                            suggester=TokenSuggester(self))
         yield Footer()
@@ -169,7 +171,7 @@ class LolApp(App):
         self.run_worker(self.events.run(), group="events", exit_on_error=False)
         self.set_interval(0.5, self._tick)
         self.set_interval(15, self._slow_refresh)
-        self.query_one("#log", RichLog).write(Text("Type `help` for commands. F2 accepts a match - "
+        self.log_line(Text("Type `help` for commands. F2 accepts a match - "
                                                    "nothing is ever accepted for you.", style="dim"))
         self.query_one("#cmd", Input).focus()
         self.apply_layout()
@@ -363,7 +365,7 @@ class LolApp(App):
             elif self.phase in ("Matchmaking", "ReadyCheck") and self.search:
                 parts.append(render.search(self.search))
                 if self.lobby:
-                    parts.append(await render.lobby(self.lobby))
+                    parts.append(await render.lobby(self.lobby, "", self.gd, await lobby.member_names(self.lcu, self.lobby)))
             elif self.phase in ("InProgress", "GameStart", "Reconnect"):
                 parts.append(Text("In game. GLHF.", style="bold green"))
                 if self.phase == "Reconnect":
@@ -371,7 +373,7 @@ class LolApp(App):
             elif self.phase in ("WaitingForStats", "PreEndOfGame", "EndOfGame"):
                 parts.append(Text("Game over. `again` to return to the lobby.", style="cyan"))
             elif self.lobby:
-                parts.append(await render.lobby(self.lobby))
+                parts.append(await render.lobby(self.lobby, "", self.gd, await lobby.member_names(self.lcu, self.lobby)))
                 parts.append(Text("F5 find match · `roles mid top` · `invite <friend>` · `lobby leave`",
                                   style="dim"))
                 parts.append(render.friends_table(self.friends))
@@ -383,8 +385,49 @@ class LolApp(App):
             parts.append(Text(str(e), style="red"))
         view.update(Group(*parts))
 
-    def log_line(self, renderable) -> None:
-        self.query_one("#log", RichLog).write(renderable)
+    MAX_LOG = 400
+
+    def log_line(self, renderable, is_output: bool = False) -> None:
+        """Append to the log. Entries are Static widgets so the mouse can select them."""
+        log = self.query_one("#log", VerticalScroll)
+        at_end = log.scroll_y >= log.max_scroll_y - 1
+        log.mount(Static(renderable, classes="entry"))
+        entries = log.query(".entry")
+        if len(entries) > self.MAX_LOG:
+            entries.first().remove()
+        if is_output:
+            self.last_output = clipboard.to_plain(renderable)
+        if at_end:
+            log.scroll_end(animate=False)
+
+    def copy_to_clipboard(self, text: str) -> None:
+        """Used by Ctrl+C on a mouse selection too: set the Windows clipboard directly
+        (works in every terminal), plus Textual's OSC 52 as a fallback."""
+        if not clipboard.copy(text):
+            super().copy_to_clipboard(text)
+        else:
+            self._clipboard = text
+
+    def _copy(self, what: str) -> None:
+        if what in ("", "last"):
+            text = self.last_output
+        elif what == "all":
+            text = "\n".join(clipboard.to_plain(w.renderable if hasattr(w, "renderable") else w.content)
+                             for w in self.query("#log .entry"))
+        elif what == "view":
+            v = self.query_one("#view", Static)
+            text = clipboard.to_plain(v.renderable if hasattr(v, "renderable") else v.content)
+        else:
+            self.log_line(Text("usage: copy [last|all|view]", style="yellow"))
+            return
+        if not text:
+            self.log_line(Text("Nothing to copy yet.", style="yellow"))
+            return
+        self.copy_to_clipboard(text)
+        self.notify(f"Copied {len(text.splitlines())} line(s).", timeout=2)
+
+    def action_copy_last(self) -> None:
+        self._copy("last")
 
     # ------------------------------------------------------------ commands
     async def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -410,13 +453,16 @@ class LolApp(App):
         except ValueError as e:
             self.log_line(Text(str(e), style="yellow"))
             return
+        if argv and argv[0] == "copy":
+            self._copy(argv[1].lower() if len(argv) > 1 else "last")
+            return
         if argv and argv[0] in ("tui", "watch"):
             self.log_line(Text("You're already in the live view.", style="yellow"))
             return
         try:
             out = await dispatch(self.ctx, argv)
             if out is not None:
-                self.log_line(out)
+                self.log_line(out, is_output=True)
             if argv and argv[0] == "ux" and len(argv) > 1:
                 self.ux_hidden = argv[1] in ("hide", "off", "kill")
         except (UsageError, ValueError) as e:

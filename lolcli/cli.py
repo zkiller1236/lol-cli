@@ -21,7 +21,7 @@ async def _run(argv: list[str]) -> int:
     try:
         out = await dispatch(ctx, argv)
         if out is not None:
-            console.print(out, markup=False) if isinstance(out, str) else console.print(out)
+            console.print(out, markup=False, soft_wrap=True) if isinstance(out, str) else console.print(out)
         return 0
     except (UsageError, ValueError) as e:
         console.print(f"[yellow]{e}[/]")

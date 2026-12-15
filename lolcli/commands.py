@@ -7,6 +7,7 @@ accepts or queues on its own.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
@@ -16,7 +17,7 @@ from rich.text import Text
 from . import render
 from .api import champselect as cs
 from .api import gameflow, lobby, perks, social, store
-from .data.static import POSITION_LABEL, Static, position
+from .data.static import POSITION_LABEL, POSITIONS, Static, position
 from .lcu import LCU, LCUError
 
 
@@ -142,6 +143,12 @@ async def cmd_watch(ctx: Ctx, args):
     return "Run `lol watch` from your shell."
 
 
+@command("copy", "copy [last|all|view]",
+         "TUI: copy last output / whole log / live view (or drag-select + Ctrl+C, F4 = last)")
+async def cmd_copy(ctx: Ctx, args):
+    return "Copying works inside `lol tui`; in a normal terminal just select the text."
+
+
 @command("launch", "launch", "Start League through the Riot Client (log in there once)")
 async def cmd_launch(ctx: Ctx, args):
     exe = gameflow.launch()
@@ -162,7 +169,9 @@ async def cmd_ux(ctx: Ctx, args):
 async def cmd_api(ctx: Ctx, args):
     need(args, 2, "api METHOD /path [json]")
     body = json.loads(" ".join(args[2:])) if len(args) > 2 else None
-    res = await ctx.lcu.request(args[0].upper(), args[1], json_body=body)
+    # Git Bash/MSYS rewrites "/lol-x" into "C:/Program Files/Git/lol-x" - undo that
+    path = re.sub(r"^[A-Za-z]:[/\\].*?/Git(?=/)", "", args[1].replace("\\", "/"))
+    res = await ctx.lcu.request(args[0].upper(), path, json_body=body)
     return json.dumps(res, indent=2, ensure_ascii=False) if res is not None else "(no content)"
 
 
@@ -198,7 +207,7 @@ async def cmd_queues(ctx: Ctx, args):
          "Practice Tool, leave, or start a custom",
          group="Lobby & queue")
 async def cmd_lobby(ctx: Ctx, args):
-    if not args:
+    if not args or args[0].lower() in ("status", "show", "info"):
         lob = await lobby.get(ctx.lcu)
         if not lob:
             return "Not in a lobby. `lobby <queue>` to make one (see `queues`)."
@@ -209,7 +218,7 @@ async def cmd_lobby(ctx: Ctx, args):
             qname = lobby.label(q)
         except ValueError:
             pass
-        return await render.lobby(lob, qname)
+        return await render.lobby(lob, qname, ctx.static, await lobby.member_names(ctx.lcu, lob))
     sub = args[0].lower()
     if sub == "leave":
         await lobby.leave(ctx.lcu)
@@ -220,6 +229,14 @@ async def cmd_lobby(ctx: Ctx, args):
         return ("Practice Tool lobby created" + (" (up to 5 per team)" if size > 1 else "") +
                 ". `lobby start` to go to champ select.")
     if sub == "start":
+        lob = await lobby.get(ctx.lcu)
+        if not lob:
+            raise UsageError("Not in a lobby.")
+        if not lob.get("gameConfig", {}).get("isCustom"):
+            raise UsageError("This isn't a custom game - use `queue start` to find a match.")
+        reasons = lobby.explain_restrictions(lob, await lobby.member_names(ctx.lcu, lob))
+        if reasons:
+            raise UsageError("Can't start: " + "; ".join(reasons))
         await lobby.start_custom(ctx.lcu)
         return "Starting champ select."
     name = take_opt(args, "--name", greedy=True)
@@ -245,6 +262,83 @@ async def cmd_lobby(ctx: Ctx, args):
                          f"({e.message}): {why}.")
     hint = "  Set roles with `roles <first> <second>`." if q.get("showPositionSelector") else ""
     return f"Lobby created: {lobby.label(q)} ({q['id']}).{hint}"
+
+
+# word -> difficulty codes in preference order (the client renames these between patches)
+DIFFICULTIES = {
+    "intro": ["RSINTRO", "INTRO"], "easy": ["RSBEGINNER", "EASY"], "beginner": ["RSBEGINNER", "EASY"],
+    "medium": ["RSINTERMEDIATE", "MEDIUM"], "intermediate": ["RSINTERMEDIATE", "MEDIUM"],
+    "hard": ["HARD", "RSDOOMBOTS", "RSINTERMEDIATE"],
+}
+DIFF_LABEL = {"RSINTRO": "intro", "INTRO": "intro", "RSBEGINNER": "beginner", "EASY": "easy",
+              "RSINTERMEDIATE": "intermediate", "MEDIUM": "medium", "HARD": "hard", "RSDOOMBOTS": "doom"}
+
+
+@command("bot", "bot add [champ|random] [easy|medium] [team1|team2] [lane] | bot remove <champ> | bot list",
+         "Custom games: add/remove bots", group="Lobby & queue")
+async def cmd_bot(ctx: Ctx, args):
+    sub = args[0].lower() if args else "list"
+    rest = args[1:]
+    bots = [b for b in await lobby.available_bots(ctx.lcu) if b.get("active", True)]
+    if sub == "list":
+        if not bots:
+            return "No bots available (are you in a custom lobby with bots enabled?)."
+        names = sorted([await ctx.static.champ_name(b["id"]) for b in bots])
+        return f"{len(names)} bot champions: " + ", ".join(names)
+    lob = await lobby.get(ctx.lcu)
+    if not lob or not lob.get("gameConfig", {}).get("isCustom"):
+        raise UsageError("Bots only work in custom games (`queues custom`, `lobby <id>`).")
+    if sub == "add":
+        team = "200"
+        word = "medium"
+        lane = None
+        champ_q = []
+        for a in rest:
+            al = a.lower()
+            if al in ("team1", "t1", "blue", "100"):
+                team = "100"
+            elif al in ("team2", "t2", "red", "200"):
+                team = "200"
+            elif al in DIFFICULTIES:
+                word = al
+            elif al in POSITIONS and POSITIONS[al] in lobby.BOT_LANES:
+                lane = POSITIONS[al]
+            else:
+                champ_q.append(a)
+        offered = {d for b in bots for d in b.get("botDifficulties") or []}
+        diff = next((d for d in DIFFICULTIES[word] if d in offered), None)
+        if diff is None:
+            raise UsageError(f"No {word} bots here. Offered: "
+                             + ", ".join(sorted(DIFF_LABEL.get(d, d.lower()) for d in offered)))
+        pool = {b["id"] for b in bots if diff in (b.get("botDifficulties") or [])}
+        if not champ_q or champ_q == ["random"]:
+            import random
+            taken = {m.get("botChampionId") for _, m in lobby.bots_in(lob)}
+            champ = random.choice(sorted(pool - taken) or sorted(pool))
+        else:
+            champ = await ctx.static.champ_id(" ".join(champ_q), pool)
+        lane = await lobby.add_bot(ctx.lcu, champ, diff, team, lane)
+        return (f"Added {DIFF_LABEL.get(diff, diff.lower())} {await ctx.static.champ_name(champ)} bot "
+                f"to team {1 if team == '100' else 2} ({POSITION_LABEL.get(lane, lane)}).")
+    if sub in ("remove", "rm", "kick"):
+        need(rest, 1, "bot remove <champion>")
+        cid = await ctx.static.champ_id(" ".join(rest))
+        target = next(((t, m) for t, m in lobby.bots_in(lob) if m.get("botChampionId") == cid), None)
+        if not target:
+            raise UsageError(f"No {await ctx.static.champ_name(cid)} bot in the lobby.")
+        await lobby.remove_bot(ctx.lcu, *target)
+        return f"Removed the {await ctx.static.champ_name(cid)} bot."
+    raise UsageError("usage: bot add [champion] [difficulty] [team1|team2] | bot remove <champion> | bot list")
+
+
+@command("team", "team 1|2", "Custom games: switch team", group="Lobby & queue")
+async def cmd_team(ctx: Ctx, args):
+    need(args, 1, "team 1|2")
+    team = {"1": "100", "2": "200", "blue": "100", "red": "200"}.get(args[0].lower())
+    if not team:
+        raise UsageError("usage: team 1|2")
+    await lobby.switch_team(ctx.lcu, team)
+    return f"Moved to team {args[0]}."
 
 
 @command("roles", "roles <first> [second]", "Pre-queue position preferences (draft/ranked)",
@@ -284,7 +378,25 @@ async def cmd_slot(ctx: Ctx, args):
 async def cmd_queue(ctx: Ctx, args):
     sub = args[0].lower() if args else "status"
     if sub in ("start", "find", "go"):
-        await lobby.search_start(ctx.lcu)
+        lob = await lobby.get(ctx.lcu)
+        if not lob:
+            raise UsageError("Make a lobby first (`lobby <queue>`).")
+        if lob.get("gameConfig", {}).get("isCustom"):
+            raise UsageError("This is a custom game - it doesn't queue. Fill the teams "
+                             "(`bot add`, `invite`) and use `lobby start`.")
+        reasons = lobby.explain_restrictions(lob, await lobby.member_names(ctx.lcu, lob))
+        if reasons:
+            raise UsageError("Can't queue: " + "; ".join(reasons))
+        try:
+            await lobby.search_start(ctx.lcu)
+        except LCUError as e:
+            lob = await lobby.get(ctx.lcu) or {}
+            reasons = lobby.explain_restrictions(lob)
+            state = await ctx.lcu.get("/lol-lobby/v2/lobby/matchmaking/search-state", allow_404=True) or {}
+            pen = (state.get("lowPriorityData") or {}).get("penaltyTimeRemaining") or 0
+            if pen:
+                reasons.append(f"low-priority queue penalty: {int(pen)}s left")
+            raise UsageError(f"Can't queue ({e.message})" + (": " + "; ".join(reasons) if reasons else "."))
         return "Searching. When a match pops, run `accept` (or press F2 in the TUI)."
     if sub in ("stop", "cancel", "leave"):
         await lobby.search_stop(ctx.lcu)
@@ -479,7 +591,7 @@ async def _swap_cmd(ctx: Ctx, args: list[str], kind: str, session_key: str, labe
                 target = e
                 break
     if not target:
-        raise UsageError(f"Nobody matching '{sub}' to {label.lower()} with. `{kind[:-1]} list`.")
+        raise UsageError(f"Nobody matching '{sub}' to {label.lower()} with. Add `list` to see options.")
     await cs.swap_request(ctx.lcu, kind, target["id"])
     return f"{label} request sent."
 
@@ -487,12 +599,18 @@ async def _swap_cmd(ctx: Ctx, args: list[str], kind: str, session_key: str, labe
 @command("trade", "trade [<champ>|accept|decline|cancel]",
          "Champion trades with teammates (after picks)", group="Champ select")
 async def cmd_trade(ctx: Ctx, args):
-    return await _swap_cmd(ctx, args, "trades", "trades", "Trade")
+    return await _swap_cmd(ctx, args, "champion-swaps", "trades", "Trade")
 
 
 @command("swap", "swap [<cell>|accept|decline|cancel]", "Pick-order swaps", group="Champ select")
 async def cmd_swap(ctx: Ctx, args):
-    return await _swap_cmd(ctx, args, "swaps", "pickOrderSwaps", "Pick-order swap")
+    return await _swap_cmd(ctx, args, "pick-order-swaps", "pickOrderSwaps", "Pick-order swap")
+
+
+@command("lane", "lane [<cell>|accept|decline|cancel]", "Swap assigned positions with a teammate",
+         group="Champ select")
+async def cmd_lane(ctx: Ctx, args):
+    return await _swap_cmd(ctx, args, "position-swaps", "positionSwaps", "Lane swap")
 
 
 @command("bench", "bench [<champion>]", "ARAM: show bench or grab a champion from it",

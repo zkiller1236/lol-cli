@@ -85,7 +85,8 @@ async def bench_swap(lcu: LCU, champion_id: int) -> None:
     await lcu.post(f"{CS}/session/bench/swap/{champion_id}")
 
 
-# kind is "trades" (champion trade) or "swaps" (pick-order swap)
+# kind is the URL family: "champion-swaps" (trade champions), "pick-order-swaps",
+# or "position-swaps" (trade assigned lanes)
 async def swap_request(lcu: LCU, kind: str, swap_id: int) -> None:
     await lcu.post(f"{CS}/session/{kind}/{swap_id}/request")
 

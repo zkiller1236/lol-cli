@@ -15,31 +15,77 @@ def _secs(ms: float | int | None) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
-async def lobby(lob: dict, queue_name: str = "") -> Table:
-    t = Table(title=f"Lobby - {queue_name or lob.get('gameConfig', {}).get('queueId')}",
-              title_justify="left", expand=False)
-    t.add_column("Player")
-    t.add_column("Roles")
-    t.add_column("")
-    for m in lob.get("members", []):
-        name = m.get("gameName") or m.get("summonerName") or "?"
-        if m.get("gameTag") or m.get("tagLine"):
-            name += f"#{m.get('gameTag') or m.get('tagLine')}"
-        roles = ""
-        if lob.get("gameConfig", {}).get("showPositionSelector"):
-            roles = (f"{POSITION_LABEL.get(m.get('firstPositionPreference', ''), '-')} / "
-                     f"{POSITION_LABEL.get(m.get('secondPositionPreference', ''), '-')}")
-        flags = []
+def _member_name(m: dict) -> str:
+    name = m.get("gameName") or m.get("summonerName") or "?"
+    if m.get("gameTag") or m.get("tagLine"):
+        name += f"#{m.get('gameTag') or m.get('tagLine')}"
+    return name
+
+
+async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
+                names: dict[str, str] | None = None):
+    from .api.lobby import explain_restrictions
+
+    gc = lob.get("gameConfig", {})
+    me_id = (lob.get("localMember") or {}).get("summonerId")
+    title = gc.get("customLobbyName") if gc.get("isCustom") else ""
+    title = f"{title} - {queue_name}" if title else (queue_name or f"queue {gc.get('queueId')}")
+    parts = []
+
+    async def who(m: dict) -> Text:
+        if m.get("isBot"):
+            champ = await st.champ_name(m.get("botChampionId")) if st else f"#{m.get('botChampionId')}"
+            diff = (m.get("botDifficulty") or "").upper().removeprefix("RS").lower()
+            lane = POSITION_LABEL.get(m.get("botPosition") or "", "")
+            return Text(f"Bot {champ} ({diff}{', ' + lane if lane and lane != '-' else ''})", style="cyan")
+        label = (names or {}).get(m.get("puuid")) or _member_name(m)
+        if label == "?" and m.get("puuid") == (lob.get("localMember") or {}).get("puuid"):
+            label = "you"
+        t = Text(label, style="bold green" if m.get("puuid") == (lob.get("localMember") or {}).get("puuid")
+                 or m.get("summonerId") == me_id else "")
         if m.get("isLeader"):
-            flags.append("leader")
-        if m.get("summonerId") == (lob.get("localMember") or {}).get("summonerId"):
-            flags.append("you")
-        t.add_row(name, roles, ", ".join(flags))
-    for inv in lob.get("invitations", []):
-        if inv.get("state") == "Pending":
-            t.add_row(Text(inv.get("toSummonerName") or str(inv.get("toSummonerId")), style="dim"),
-                      "", Text("invited", style="dim"))
-    return t
+            t.append("  leader", style="yellow")
+        return t
+
+    if gc.get("isCustom") and gc.get("numberOfTeamsInLobby", 2) >= 2:
+        size = gc.get("maxTeamSize") or gc.get("numPlayersPerTeam") or 5
+        parts.append(Text(f"Custom game: {title}", style="bold"))
+        teams = Table(expand=False)
+        teams.add_column("Team 1")
+        teams.add_column("Team 2")
+        t1, t2 = gc.get("customTeam100") or [], gc.get("customTeam200") or []
+        for i in range(size):
+            row = []
+            for team in (t1, t2):
+                row.append(await who(team[i]) if i < len(team) else Text("Empty", style="dim"))
+            teams.add_row(*row)
+        parts.append(teams)
+    else:
+        parts.append(Text(f"Lobby: {title}", style="bold"))
+        t = Table(expand=False)
+        t.add_column("Player")
+        t.add_column("Roles")
+        for m in lob.get("members", []):
+            roles = ""
+            if gc.get("showPositionSelector"):
+                roles = (f"{POSITION_LABEL.get(m.get('firstPositionPreference', ''), '-')} / "
+                         f"{POSITION_LABEL.get(m.get('secondPositionPreference', ''), '-')}")
+            t.add_row(await who(m), roles)
+        parts.append(t)
+
+    pending = [i for i in lob.get("invitations", []) if i.get("state") == "Pending"]
+    if pending:
+        parts.append(Text("Invited: " + ", ".join(i.get("toSummonerName") or str(i.get("toSummonerId"))
+                                                  for i in pending), style="dim"))
+    reasons = explain_restrictions(lob, names)
+    if reasons:
+        verb = "start" if gc.get("isCustom") else "queue"
+        for r in reasons:
+            parts.append(Text(f"Can't {verb}: {r}", style="bold red"))
+    else:
+        parts.append(Text("Ready - `lobby start`" if gc.get("isCustom") else "Ready - `queue start` / F5",
+                          style="green"))
+    return Group(*parts)
 
 
 def search(state: dict) -> Text:
@@ -126,14 +172,13 @@ async def champ_select(s: dict, st: Static) -> Group:
         bench = [await st.champ_name(b.get("championId")) for b in s.get("benchChampions", [])]
         parts.append(Text(f"Bench: {', '.join(bench) or '-'}   rerolls left: "
                           f"{(s.get('rerollsRemaining') if s.get('allowRerolling') else 0)}"))
-    for kind, label in (("trades", "Trade"), ("pickOrderSwaps", "Pick-order swap")):
-        for tr in s.get(kind, []):
+    for key, label, cmd in (("trades", "Champion trade", "trade"),
+                            ("pickOrderSwaps", "Pick-order swap", "swap"),
+                            ("positionSwaps", "Lane swap", "lane")):
+        for tr in s.get(key) or []:
             if tr.get("state") == "RECEIVED":
-                parts.append(Text(f"{label} request from cell {tr.get('cellId')} "
-                                  f"(id {tr.get('id')}) - `trade accept` / `trade decline`"
-                                  if kind == "trades" else
-                                  f"{label} request from cell {tr.get('cellId')} - `swap accept` / `swap decline`",
-                                  style="bold magenta"))
+                parts.append(Text(f"{label} request from cell {tr.get('cellId')} - "
+                                  f"`{cmd} accept` / `{cmd} decline`", style="bold magenta"))
     return Group(*parts)
 
 
