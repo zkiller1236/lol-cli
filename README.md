@@ -54,7 +54,20 @@ accept / decline           # champ select: answer trade / lane / pick-order requ
 
 Nicknames work (mf, tf, j4, asol, morde, yi, mundo, ...).
 
-Custom games: `queues custom`, `lobby 3100 --name My Game --password x`,
+`decline` depends on state: while searching it leaves the queue (no penalty), on a
+found match it declines the match (that one can give a queue penalty), in champ
+select it declines swap requests. Commands check the client's state first and
+explain instead of sending requests that would fail.
+
+Your own shortcuts (saved in %APPDATA%\lol-cli\aliases.json):
+
+```
+alias add go queue start   # then just: go
+alias                      # list yours + built-ins
+alias rm go
+```
+
+Custom games: `custom` (list), `custom draft`, `custom aram --name My Game --password x`,
 `bot add lux easy team2 mid`, `bot remove lux`, `team 2`, `lobby start`.
 
 Store: `lol store --affordable`, then `lol buy <champion>` shows a preview and

@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 
+from . import aliases as user_aliases
 from . import render
 from .api import champselect as cs
 from .api import gameflow, lobby, perks, social, store
@@ -87,10 +90,16 @@ def need(args: list[str], n: int, usage: str) -> None:
         raise UsageError(f"usage: {usage}")
 
 
-async def dispatch(ctx: Ctx, argv: list[str]):
+async def dispatch(ctx: Ctx, argv: list[str], _depth: int = 0):
     if not argv:
         return await cmd_help(ctx, [])
-    name = ALIASES.get(argv[0].lower(), argv[0].lower())
+    user = user_aliases.load()
+    word = argv[0].lower()
+    if word in user and word not in REGISTRY and word not in ALIASES:
+        if _depth > 5:
+            raise UsageError(f"Alias '{word}' loops back on itself.")
+        return await dispatch(ctx, shlex.split(user[word]) + list(argv[1:]), _depth + 1)
+    name = ALIASES.get(word, word)
     cmd = REGISTRY.get(name)
     if not cmd:
         from . import smart
@@ -159,6 +168,85 @@ async def cmd_copy(ctx: Ctx, args):
     return "Copying works inside `lol tui`; in a normal terminal just select the text."
 
 
+@command("alias", "alias [add <name> <command...> | rm <name>]",
+         "Your own shortcuts, e.g. `alias add g queue start` then just `g`")
+async def cmd_alias(ctx: Ctx, args):
+    user = user_aliases.load()
+    sub = args[0].lower() if args else "list"
+    if sub == "list":
+        t = Table(title="Aliases", title_justify="left")
+        t.add_column("alias", style="bold cyan")
+        t.add_column("runs")
+        for k, v in user.items():
+            t.add_row(k, v)
+        if not user:
+            t.add_row(Text("(none yet)", style="dim"), Text("alias add <name> <command...>", style="dim"))
+        builtin = ", ".join(f"{a}={c}" for a, c in sorted(ALIASES.items()))
+        return Group(t, Text(f"Built-in: {builtin}", style="dim"))
+    if sub in ("add", "set"):
+        need(args, 3, "alias add <name> <command...>")
+        name = args[1].lower()
+        if name in REGISTRY or name in ALIASES:
+            raise UsageError(f"'{name}' is already a command - pick another name.")
+        if name in POSITIONS:
+            raise UsageError(f"'{name}' is a lane shortcut - pick another name.")
+        try:
+            ctx.static._resolve(name, await ctx.static.base_champions(), fuzzy=False)
+            raise UsageError(f"'{name}' would hide a champion name - pick another name.")
+        except ValueError:
+            pass
+        if not re.fullmatch(r"[a-z0-9_\-!?.]+", name):
+            raise UsageError("Alias names are one word (letters, digits, - _ ! ? .).")
+        expansion = " ".join(args[2:])
+        first = shlex.split(expansion)[0].lower()
+        if first not in REGISTRY and first not in ALIASES and first not in user:
+            note = "  (it doesn't start with a command, so it'll be read as a shortcut like `mid top`)"
+        else:
+            note = ""
+        user[name] = expansion
+        user_aliases.save(user)
+        return f"`{name}` now runs `{expansion}`.{note}"
+    if sub in ("rm", "remove", "del", "delete"):
+        need(args, 2, "alias rm <name>")
+        name = args[1].lower()
+        if name not in user:
+            raise UsageError(f"No alias '{name}'.")
+        del user[name]
+        user_aliases.save(user)
+        return f"Removed alias `{name}`."
+    raise UsageError("usage: alias [add <name> <command...> | rm <name>]")
+
+
+@command("custom", "custom [<mode or id>] [--name N] [--password P]",
+         "Custom games: list them, or make one (`custom draft`, `custom aram`, `custom 3100`)",
+         group="Lobby & queue")
+async def cmd_custom(ctx: Ctx, args):
+    if not args:
+        return await cmd_queues(ctx, ["custom"])
+    name = take_opt(args, "--name", greedy=True)
+    password = take_opt(args, "--password") or ""
+    want = " ".join(args).lower()
+    if want in ("practice", "pt", "practicetool"):
+        return await cmd_lobby(ctx, ["practice"])
+    qs = [q for q in await lobby.queues(ctx.lcu) if lobby.kind(q) == "custom"]
+    if want.isdigit():
+        q = next((q for q in qs if q["id"] == int(want)), None)
+        if not q:
+            raise UsageError(f"{want} isn't an open custom-game queue. `custom` lists them.")
+    else:
+        # word match against custom queue names; "draft" etc. prefer Summoner's Rift
+        words = want.replace("blind", "blind pick").replace("draft", "draft pick").split()
+        hits = [q for q in qs if all(w in lobby.label(q).lower() for w in words)]
+        if not hits and want in ("aram", "ha", "howling"):
+            hits = [q for q in qs if q.get("gameMode") == "ARAM"]
+        if not hits:
+            raise UsageError(f"No custom game matches '{want}'. `custom` lists them.")
+        hits.sort(key=lambda q: (not lobby.label(q).startswith("SR"), q["id"]))
+        q = hits[0]
+    extra = (["--name", name] if name else []) + (["--password", password] if password else [])
+    return await cmd_lobby(ctx, [str(q["id"])] + extra)
+
+
 @command("launch", "launch", "Start League through the Riot Client (log in there once)")
 async def cmd_launch(ctx: Ctx, args):
     exe = gameflow.launch()
@@ -207,9 +295,11 @@ async def cmd_queues(ctx: Ctx, args):
                   Text(k, style="dim" if k not in lobby.PLAYABLE else ""))
     names = [k for k in ("draft", "ranked", "flex", "aram", "mayhem", "swift", "arena", "tft")
              if k in lobby.QUEUE_ALIASES]
-    t.caption = ("`lobby <id|name>` - shortcuts: " + ", ".join(names) +
-                 ("" if mode else "  ·  `queues custom` for custom games"))
-    return t
+    if mode.startswith("custom"):
+        hint = "Make one: `custom draft`, `custom aram`, `custom 3100` (+ --name / --password)"
+    else:
+        hint = "`lobby <id|name>` - shortcuts: " + ", ".join(names) + "  ·  `custom` for custom games"
+    return Group(t, Text(hint, style="dim"))
 
 
 @command("lobby", "lobby [<queue> [--name N] [--password P] | practice [multi] | leave | start]",
@@ -231,6 +321,7 @@ async def cmd_lobby(ctx: Ctx, args):
         return await render.lobby(lob, qname, ctx.static, await lobby.member_names(ctx.lcu, lob))
     sub = args[0].lower()
     if sub == "leave":
+        await _lobby(ctx)
         await lobby.leave(ctx.lcu)
         return "Left the lobby."
     if sub in ("practice", "practicetool", "pt"):
@@ -239,9 +330,7 @@ async def cmd_lobby(ctx: Ctx, args):
         return ("Practice Tool lobby created" + (" (up to 5 per team)" if size > 1 else "") +
                 ". `lobby start` to go to champ select.")
     if sub == "start":
-        lob = await lobby.get(ctx.lcu)
-        if not lob:
-            raise UsageError("Not in a lobby.")
+        lob = await _lobby(ctx, leader=True)
         if not lob.get("gameConfig", {}).get("isCustom"):
             raise UsageError("This isn't a custom game - use `queue start` to find a match.")
         reasons = lobby.explain_restrictions(lob, await lobby.member_names(ctx.lcu, lob))
@@ -345,6 +434,9 @@ async def cmd_bot(ctx: Ctx, args):
 @command("team", "team 1|2", "Custom games: switch team", group="Lobby & queue")
 async def cmd_team(ctx: Ctx, args):
     need(args, 1, "team 1|2")
+    lob = await _lobby(ctx)
+    if not lob.get("gameConfig", {}).get("isCustom"):
+        raise UsageError("Switching teams only works in custom games.")
     team = {"1": "100", "2": "200", "blue": "100", "red": "200"}.get(args[0].lower())
     if not team:
         raise UsageError("usage: team 1|2")
@@ -356,6 +448,9 @@ async def cmd_team(ctx: Ctx, args):
          group="Lobby & queue", aliases=("role", "pos"))
 async def cmd_roles(ctx: Ctx, args):
     need(args, 1, "roles <first> [second]")
+    lob = await _lobby(ctx)
+    if not lob.get("gameConfig", {}).get("showPositionSelector"):
+        raise UsageError("This lobby has no lane selection.")
     first = position(args[0])
     second = position(args[1]) if len(args) > 1 else ("UNSELECTED" if first == "FILL" else "FILL")
     await lobby.set_positions(ctx.lcu, first, second)
@@ -366,22 +461,35 @@ async def cmd_roles(ctx: Ctx, args):
          "Swiftplay-style champion slots (or just type `lux mid morde top`)",
          group="Lobby & queue")
 async def cmd_slot(ctx: Ctx, args):
-    need(args, 2, "slot <1|2> <champion> [role]")
+    need(args, 1, "slot <1|2> <champion> [role]  (or just type `lux mid yone top`)")
+    from . import smart
+    lob = await _lobby(ctx)
+    if not lob.get("gameConfig", {}).get("showQuickPlaySlotSelection"):
+        raise UsageError("This lobby has no champion slots (that's Swiftplay-style queues).")
     if not args[0].isdigit():
-        from . import smart
         return await smart.handle(ctx, list(args))
+    need(args, 2, "slot <1|2> <champion> [role]")
     idx = int(args[0]) - 1
-    champ = await ctx.static.champ_id(args[1])
     slots = await lobby.player_slots(ctx.lcu)
+    if not 0 <= idx < max(len(slots), 2):
+        raise UsageError(f"Slots are 1-{max(len(slots), 2)}.")
+    items = await smart.parse(ctx.static, args[1:])
+    champs = [v for k, v in items if k == "champ"]
+    lanes = [v for k, v in items if k == "lane"]
+    if len(champs) != 1:
+        raise UsageError("usage: slot <1|2> <champion> [role]")
+    champ = champs[0]
+    have = await store.champions_owned(ctx.lcu)
+    info = have.get(champ, {})
+    if not ((info.get("ownership") or {}).get("owned") or info.get("freeToPlay")):
+        raise UsageError(f"You don't own {await ctx.static.champ_name(champ)} and it isn't free this week.")
     while len(slots) <= idx:
-        slots.append({"championId": -1, "skinId": -1, "positionPreference": "UNSELECTED",
-                      "perks": "", "spell1": 4, "spell2": 14})
-    slot = dict(slots[idx])
-    slot["championId"] = champ
-    slot["skinId"] = champ * 1000  # base skin
-    if len(args) > 2:
-        slot["positionPreference"] = position(args[2])
-    slots[idx] = slot
+        slots.append({"championId": 0, "skinId": 0, "positionPreference": "UNSELECTED",
+                      "perks": "", "spell1": 0, "spell2": 0})
+    slot = dict(slots[idx], championId=champ, skinId=champ * 1000)
+    if lanes:
+        slot["positionPreference"] = lanes[0]
+    slots[idx] = smart.fix_spells(slot)
     await lobby.set_player_slots(ctx.lcu, slots)
     return f"Slot {idx + 1}: {await ctx.static.champ_name(champ)} " \
            f"({POSITION_LABEL.get(slot.get('positionPreference', ''), '-')})"
@@ -395,6 +503,10 @@ async def cmd_queue(ctx: Ctx, args):
         lob = await lobby.get(ctx.lcu)
         if not lob:
             raise UsageError("Make a lobby first (`lobby <queue>`).")
+        if (await _search(ctx)).get("searchState") == "Searching":
+            raise UsageError("Already searching. `decline` or `queue stop` to stop.")
+        if not (lob.get("localMember") or {}).get("allowedStartActivity", True):
+            raise UsageError("Only the party leader can start the queue.")
         if lob.get("gameConfig", {}).get("isCustom"):
             raise UsageError("This is a custom game - it doesn't queue. Fill the teams "
                              "(`bot add`, `invite`) and use `lobby start`.")
@@ -413,10 +525,32 @@ async def cmd_queue(ctx: Ctx, args):
             raise UsageError(f"Can't queue ({e.message})" + (": " + "; ".join(reasons) if reasons else "."))
         return "Searching. When a match pops, run `accept` (or press F2 in the TUI)."
     if sub in ("stop", "cancel", "leave"):
+        if (await _search(ctx)).get("searchState") != "Searching":
+            raise UsageError("You're not in queue.")
         await lobby.search_stop(ctx.lcu)
         return "Stopped searching."
-    st = await lobby.search_state(ctx.lcu)
-    return render.search(st) if st else "Not searching."
+    st = await _search(ctx)
+    return render.search(st) if st.get("searchState") == "Searching" or st.get("readyCheck") \
+        else "Not searching."
+
+
+async def _lobby(ctx: Ctx, leader: bool = False) -> dict:
+    lob = await lobby.get(ctx.lcu)
+    if not lob:
+        raise UsageError("You're not in a lobby.")
+    if leader and not (lob.get("localMember") or {}).get("isLeader"):
+        raise UsageError("Only the party leader can do that.")
+    return lob
+
+
+async def _search(ctx: Ctx) -> dict:
+    """Matchmaking state ({} when not searching): searchState, readyCheck, ..."""
+    return await lobby.search_state(ctx.lcu) or {}
+
+
+def _ready_pending(st: dict) -> bool:
+    rc = st.get("readyCheck") or {}
+    return rc.get("state") == "InProgress" and rc.get("playerResponse", "None") == "None"
 
 
 @command("find", "find", "Same as `queue start`", group="Lobby & queue")
@@ -449,22 +583,41 @@ async def _respond_swaps(ctx: Ctx, accept: bool) -> str | None:
 
 @command("accept", "accept", "Accept the ready check (in champ select: accept swap requests)", group="Lobby & queue", aliases=("a",))
 async def cmd_accept(ctx: Ctx, args):
-    if await gameflow.phase(ctx.lcu) == "ChampSelect":
+    phase = await gameflow.phase(ctx.lcu)
+    if phase == "ChampSelect":
         return await _respond_swaps(ctx, True)
-    await lobby.accept(ctx.lcu)
-    return "Accepted."
+    st = await _search(ctx)
+    if _ready_pending(st):
+        await lobby.accept(ctx.lcu)
+        return "Accepted."
+    if (st.get("readyCheck") or {}).get("playerResponse") == "Accepted":
+        raise UsageError("You already accepted - waiting for the others.")
+    if st.get("searchState") == "Searching":
+        raise UsageError("No match found yet - still searching.")
+    raise UsageError("Nothing to accept (not in queue).")
 
 
-@command("decline", "decline", "Decline the ready check (in champ select: decline swap requests)", group="Lobby & queue")
+@command("decline", "decline", "Decline a found match; while searching: leave the queue; in champ select: decline swap requests", group="Lobby & queue")
 async def cmd_decline(ctx: Ctx, args):
-    if await gameflow.phase(ctx.lcu) == "ChampSelect":
+    phase = await gameflow.phase(ctx.lcu)
+    if phase == "ChampSelect":
         return await _respond_swaps(ctx, False)
-    await lobby.decline(ctx.lcu)
-    return "Declined."
+    st = await _search(ctx)
+    if _ready_pending(st):
+        await lobby.decline(ctx.lcu)
+        return "Declined the match."
+    if (st.get("readyCheck") or {}).get("state") == "InProgress":
+        raise UsageError("You already answered this ready check.")
+    if st.get("searchState") == "Searching":
+        await lobby.search_stop(ctx.lcu)
+        return "Stopped searching."
+    raise UsageError("Nothing to decline (not in queue).")
 
 
 @command("reconnect", "reconnect", "Reconnect to a running game", group="Lobby & queue")
 async def cmd_reconnect(ctx: Ctx, args):
+    if await gameflow.phase(ctx.lcu) != "Reconnect":
+        raise UsageError("There's no game waiting for you to reconnect.")
     await gameflow.reconnect(ctx.lcu)
     return "Reconnecting."
 
@@ -472,6 +625,8 @@ async def cmd_reconnect(ctx: Ctx, args):
 @command("again", "again", "Play again (back to lobby after a game)", group="Lobby & queue",
          aliases=("playagain",))
 async def cmd_again(ctx: Ctx, args):
+    if await gameflow.phase(ctx.lcu) not in ("WaitingForStats", "PreEndOfGame", "EndOfGame"):
+        raise UsageError("`again` works after a game ends.")
     await gameflow.play_again(ctx.lcu)
     return "Back to the lobby."
 
@@ -584,6 +739,7 @@ async def cmd_lock(ctx: Ctx, args):
          group="Champ select", aliases=("ss",))
 async def cmd_spells(ctx: Ctx, args):
     need(args, 2, "spells <spell1> <spell2>")
+    await _session(ctx)
     mode = await gameflow.game_mode(ctx.lcu)
     a = await ctx.static.spell_id(args[0], mode)
     b = await ctx.static.spell_id(args[1], mode)
@@ -705,6 +861,11 @@ async def cmd_bench(ctx: Ctx, args):
 
 @command("reroll", "reroll", "ARAM: reroll your champion", group="Champ select")
 async def cmd_reroll(ctx: Ctx, args):
+    s = await _session(ctx)
+    if not s.get("allowRerolling"):
+        raise UsageError("This mode has no rerolls.")
+    if not s.get("rerollsRemaining"):
+        raise UsageError("No rerolls left.")
     await cs.reroll(ctx.lcu)
     return "Rerolled."
 
@@ -820,8 +981,11 @@ async def cmd_friends(ctx: Ctx, args):
          aliases=("inv",))
 async def cmd_invite(ctx: Ctx, args):
     need(args, 1, "invite <friend>")
-    if not await lobby.get(ctx.lcu):
+    lob = await lobby.get(ctx.lcu)
+    if not lob:
         raise UsageError("Make a lobby first (`lobby <queue>`).")
+    if not (lob.get("localMember") or {}).get("allowedInviteOthers", True):
+        raise UsageError("The party leader hasn't let members invite.")
     done = []
     for q in args:
         f = await social.find_friend(ctx.lcu, q)
@@ -867,9 +1031,7 @@ async def cmd_join(ctx: Ctx, args):
 
 
 async def _member(ctx: Ctx, q: str) -> dict:
-    lob = await lobby.get(ctx.lcu)
-    if not lob:
-        raise UsageError("Not in a lobby.")
+    lob = await _lobby(ctx, leader=True)
     ql = q.lower()
     for m in lob.get("members", []):
         if ql in (m.get("gameName") or m.get("summonerName") or "").lower():
@@ -897,7 +1059,10 @@ async def cmd_promote(ctx: Ctx, args):
          group="Social")
 async def cmd_party(ctx: Ctx, args):
     need(args, 1, "party open|closed")
+    lob = await _lobby(ctx, leader=True)
     kind = "open" if args[0].lower() == "open" else "closed"
+    if (lob.get("partyType") or "").lower() == kind:
+        return f"Party is already {kind}."
     await social.set_party_type(ctx.lcu, kind)
     return f"Party is now {kind}."
 
