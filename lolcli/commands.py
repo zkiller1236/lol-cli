@@ -720,7 +720,7 @@ async def _resolve_page(ctx: Ctx, q: str) -> dict:
     return hits[0]
 
 
-@command("runes", "runes [use <page> | rec [champ] [role]]",
+@command("runes", "runes [use <page> | rec [champ] [role] [#] [spells]]",
          "List rune pages, switch page, or apply the client's recommended page (--overwrite <page> if slots are full)", group="Runes")
 async def cmd_runes(ctx: Ctx, args):
     sub = args[0].lower() if args else "list"
@@ -741,37 +741,72 @@ async def cmd_runes(ctx: Ctx, args):
         p = await _resolve_page(ctx, " ".join(args[1:]))
         await perks.set_current(ctx.lcu, p["id"])
         return f"Active rune page: {p['name']}"
-    if sub in ("rec", "recommend", "auto"):
+    if sub in ("rec", "recommend", "recommended", "auto"):
         rest = args[1:]
         overwrite = take_opt(rest, "--overwrite")
-        s = await cs.session(ctx.lcu)
+        with_spells = take_flag(rest, "spells", "--spells")
+        choice = None
         champ = role = None
-        if rest:
-            champ = await ctx.static.champ_id(rest[0])
-            if len(rest) > 1:
-                role = position(rest[1])
+        for tok in rest:
+            if tok.isdigit() and len(tok) == 1:
+                choice = int(tok)
+            elif tok.lower() in POSITIONS:
+                role = POSITIONS[tok.lower()]
+            elif tok.lower() != "list":
+                champ = await ctx.static.champ_id(tok) if champ is None else champ
+        s = await cs.session(ctx.lcu)
         if s:
             me = cs.my_player(s)
-            champ = champ or me.get("championId") or me.get("championPickIntent")
-            role = role or (me.get("assignedPosition") or "").upper()
+            hovering = (cs.my_action(s, "pick") or {}).get("championId")
+            champ = champ or me.get("championId") or hovering or me.get("championPickIntent")
+            role = role or (me.get("assignedPosition") or "").upper() or None
         if not champ:
-            raise UsageError("Which champion? `runes rec <champion> [role]` (or pick one first).")
+            raise UsageError("Which champion? `runes rec <champion> [role]` (or hover/pick one first).")
         role = role or "NONE"
-        mid = await gameflow.map_id(ctx.lcu)
-        recs = await perks.recommended(ctx.lcu, champ, role, mid)
-        if not recs:
-            raise UsageError("The client has no recommended page for that.")
-        rec = next((r for r in recs if (r.get("position") or "").upper() == role), recs[0])
         cname = await ctx.static.champ_name(champ)
+        recs = await perks.recommended(ctx.lcu, champ, role, await gameflow.map_id(ctx.lcu))
+        if not recs:
+            raise UsageError(f"The client has no recommended runes for {cname}.")
+        if choice is None:
+            out = Text(f"Recommended runes - {cname} {POSITION_LABEL.get(role, '')}".rstrip() + "\n",
+                       style="bold")
+            for i, r in enumerate(recs, 1):
+                ids = [p["id"] if isinstance(p, dict) else p for p in r.get("perks", [])]
+                tags = ", ".join(x.removeprefix("k").lower() for x in (
+                    r.get("primaryRecommendationAttribute"), r.get("secondaryRecommendationAttribute")) if x)
+                spells = " / ".join([await ctx.static.spell_name(x) for x in r.get("summonerSpellIds") or []])
+                out.append(f"{i}  ", style="bold cyan")
+                out.append(await ctx.static.perk_name(ids[0]) if ids else "-", style="bold")
+                out.append(f"  {await ctx.static.style_name(r['primaryPerkStyleId'])} / "
+                           f"{await ctx.static.style_name(r['secondaryPerkStyleId'])}")
+                if tags:
+                    out.append(f"  ({tags})", style="dim")
+                if spells:
+                    out.append(f"  {spells}", style="dim")
+                out.append("\n   " + " · ".join([await ctx.static.perk_name(x) for x in ids[1:4]])
+                           + "  |  " + " · ".join([await ctx.static.perk_name(x) for x in ids[4:6]]) + "\n",
+                           style="")
+            out.append("Apply with `runes rec <#>` (add `spells` to also set its summoner spells).", style="dim")
+            return out
+        if not 1 <= choice <= len(recs):
+            raise UsageError(f"Pick 1-{len(recs)} (`runes rec` lists them).")
+        rec = recs[choice - 1]
         page = perks.page_from_recommendation(
             rec, f"{perks.CLI_PREFIX}{cname} {POSITION_LABEL.get(role, '')}".strip())
         over_id = (await _resolve_page(ctx, overwrite))["id"] if overwrite else None
         await perks.write_page(ctx.lcu, page, over_id)
         ks = await ctx.static.perk_name(page["selectedPerkIds"][0])
-        return (f"Applied recommended runes for {cname}: {ks} "
-                f"({await ctx.static.style_name(page['primaryStyleId'])} / "
-                f"{await ctx.static.style_name(page['subStyleId'])}) as '{page['name']}'.")
-    raise UsageError("usage: runes [list | use <page> | rec [champion] [role]]")
+        out = (f"Applied recommendation {choice} for {cname}: {ks} "
+               f"({await ctx.static.style_name(page['primaryStyleId'])} / "
+               f"{await ctx.static.style_name(page['subStyleId'])}) as '{page['name']}'.")
+        if with_spells and rec.get("summonerSpellIds") and s:
+            a_, b_ = rec["summonerSpellIds"][:2]
+            await cs.set_selection(ctx.lcu, spell1Id=a_, spell2Id=b_)
+            out += f" Spells: {await ctx.static.spell_name(a_)} / {await ctx.static.spell_name(b_)}."
+        elif with_spells:
+            out += " (Spells are set in champ select.)"
+        return out
+    raise UsageError("usage: runes [list | use <page> | rec [champion] [role] [#] [spells]]")
 
 
 # ---------------------------------------------------------------------- social

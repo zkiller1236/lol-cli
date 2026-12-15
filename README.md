@@ -36,7 +36,8 @@ lol accept
 lol ban yasuo
 lol pick ahri
 lol spells flash ignite
-lol runes rec              # client's recommended page for your pick/role
+lol runes rec              # list the client's recommended pages for your pick/role
+lol runes rec 2            # apply recommendation #2 (add `spells` for its summoner spells too)
 lol skin list / lol skin 3
 ```
 
