@@ -17,7 +17,7 @@ from . import render
 from .api import champselect as cs
 from .api import gameflow, lobby, perks, social, store
 from .data.static import POSITION_LABEL, Static, position
-from .lcu import LCU
+from .lcu import LCU, LCUError
 
 
 class UsageError(Exception):
@@ -160,27 +160,35 @@ async def cmd_api(ctx: Ctx, args):
 
 
 # ---------------------------------------------------------------------- lobby
-@command("queues", "queues [all]", "List queues you can join right now", group="Lobby & queue")
+@command("queues", "queues [custom|all]",
+         "Queues you can join now (`custom` for custom games, `all` for everything)",
+         group="Lobby & queue")
 async def cmd_queues(ctx: Ctx, args):
-    qs = await lobby.queues(ctx.lcu, available_only=not take_flag(args, "all", "--all"))
-    t = Table(title="Queues", title_justify="left")
-    for c in ("id", "name", "mode", "category"):
+    mode = args[0].lower() if args else ""
+    qs = await lobby.queues(ctx.lcu, available_only=True)
+    if mode == "all":
+        show = qs
+    elif mode in ("custom", "customs"):
+        show = [q for q in qs if lobby.kind(q) == "custom"]
+    else:
+        show = [q for q in qs if lobby.kind(q) in ("play", "tft")]
+    t = Table(title="Custom games" if mode.startswith("custom") else "Queues", title_justify="left")
+    for c in ("id", "name", "mode", "kind"):
         t.add_column(c)
-    seen = set()
-    for q in qs:
-        label = q.get("description") or q.get("name") or q.get("shortName") or ""
-        if (label, q.get("gameMode")) in seen and not args:
-            continue
-        seen.add((label, q.get("gameMode")))
-        t.add_row(str(q["id"]), label, q.get("gameMode", ""), q.get("category", ""))
-    aliases = ", ".join(f"{k}={v}" for k, v in lobby.QUEUE_ALIASES.items()
-                        if k in ("draft", "ranked", "flex", "blind", "aram", "swift", "arena"))
-    t.caption = f"shortcuts: {aliases}"
+    for q in show:
+        k = lobby.kind(q)
+        t.add_row(str(q["id"]), lobby.label(q), q.get("gameMode", ""),
+                  Text(k, style="dim" if k not in lobby.PLAYABLE else ""))
+    names = [k for k in ("draft", "ranked", "flex", "aram", "mayhem", "swift", "arena", "tft")
+             if k in lobby.QUEUE_ALIASES]
+    t.caption = ("`lobby <id|name>` - shortcuts: " + ", ".join(names) +
+                 ("" if mode else "  ·  `queues custom` for custom games"))
     return t
 
 
 @command("lobby", "lobby [<queue>|practice|leave|start]",
-         "Show the lobby, create one for a queue, a Practice Tool lobby, leave, or start a custom",
+         "Show the lobby, create one (queue id, name or shortcut; custom-game queues work too), "
+         "Practice Tool, leave, or start a custom",
          group="Lobby & queue")
 async def cmd_lobby(ctx: Ctx, args):
     if not args:
@@ -189,8 +197,9 @@ async def cmd_lobby(ctx: Ctx, args):
             return "Not in a lobby. `lobby <queue>` to make one (see `queues`)."
         qname = ""
         try:
-            q = await lobby.resolve_queue(ctx.lcu, str(lob.get("gameConfig", {}).get("queueId")))
-            qname = q.get("description") or q.get("name") or ""
+            q = await lobby.resolve_queue(ctx.lcu, str(lob.get("gameConfig", {}).get("queueId")),
+                                          joinable=False)
+            qname = lobby.label(q)
         except ValueError:
             pass
         return await render.lobby(lob, qname)
@@ -205,9 +214,18 @@ async def cmd_lobby(ctx: Ctx, args):
         await lobby.start_custom(ctx.lcu)
         return "Starting champ select."
     q = await lobby.resolve_queue(ctx.lcu, " ".join(args))
-    await lobby.create(ctx.lcu, q["id"])
-    hint = "  Set roles with `roles <first> <second>`." if q.get("gameMode") == "CLASSIC" else ""
-    return f"Lobby created: {q.get('description') or q.get('name')} ({q['id']}).{hint}"
+    try:
+        if lobby.kind(q) == "custom":
+            me = await gameflow.me(ctx.lcu)
+            await lobby.create_custom(ctx.lcu, q, f"{me.get('gameName') or 'lol-cli'}'s game")
+            return (f"Custom lobby created: {lobby.label(q)} ({q['id']}). "
+                    "`invite <friend>`, then `lobby start`.")
+        await lobby.create(ctx.lcu, q["id"])
+    except LCUError as e:
+        raise UsageError(f"The client refused to make a {lobby.label(q)} ({q['id']}) lobby: {e.message}. "
+                         "It may need a different account level, a full premade, or not be open for you.")
+    hint = "  Set roles with `roles <first> <second>`." if q.get("showPositionSelector") else ""
+    return f"Lobby created: {lobby.label(q)} ({q['id']}).{hint}"
 
 
 @command("roles", "roles <first> [second]", "Pre-queue position preferences (draft/ranked)",

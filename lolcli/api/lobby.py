@@ -1,15 +1,45 @@
 """Lobbies, queueing, roles, ready check."""
 from __future__ import annotations
 
-from ..lcu import LCU
+from ..lcu import LCU, LCUError
 
-# Short names people actually type → queue ids. Anything else is matched
-# against the client's own queue list.
-QUEUE_ALIASES = {
-    "draft": 400, "normal": 400, "blind": 430, "ranked": 420, "solo": 420, "soloq": 420,
-    "flex": 440, "aram": 450, "swift": 480, "swiftplay": 480, "quickplay": 490,
-    "arena": 1700, "urf": 900, "arurf": 900, "intro": 870, "beginner": 880, "intermediate": 890,
+# Shortcut -> candidate queue ids, first one that's joinable wins (ids move
+# between patches/events). Anything else is matched against queue names.
+QUEUE_ALIASES: dict[str, list[int]] = {
+    "draft": [400], "normal": [400], "blind": [430], "ranked": [420], "solo": [420], "soloq": [420],
+    "flex": [440], "aram": [450], "mayhem": [2400], "swift": [480], "swiftplay": [480],
+    "quickplay": [490, 480], "arena": [1700, 1710, 1750], "urf": [900, 1900], "arurf": [900],
+    "intro": [870], "beginner": [880], "intermediate": [890],
+    "tft": [1090], "tftranked": [1100], "doubleup": [1160],
+    "customblind": [3100], "customdraft": [3110], "customaram": [3200],
 }
+
+PLAYABLE = ("play", "tft", "custom", "tutorial")
+
+
+def kind(q: dict) -> str:
+    """What sort of queue this is, from the user's point of view."""
+    if q.get("queueAvailability") != "Available":
+        return "unavailable"
+    desc = q.get("description") or q.get("name") or ""
+    if q.get("isCustom"):
+        return "custom" if q.get("isVisible") and desc else "hidden"
+    if not desc:
+        return "hidden"
+    if "CLASH" in (q.get("type") or ""):
+        return "clash"
+    if "TUTORIAL" in (q.get("type") or ""):
+        return "tutorial"
+    if q.get("gameMode") == "TFT":
+        return "tft"  # TFT queues are flagged invisible because TFT has its own tab
+    return "play" if q.get("isVisible") else "hidden"
+
+
+def label(q: dict) -> str:
+    text = q.get("description") or q.get("name") or q.get("shortName") or f"queue {q['id']}"
+    if q.get("gameMode") == "TFT" and "tft" not in text.lower():
+        text = f"TFT {text}"
+    return text
 
 
 async def queues(lcu: LCU, available_only: bool = True) -> list[dict]:
@@ -19,23 +49,40 @@ async def queues(lcu: LCU, available_only: bool = True) -> list[dict]:
     return sorted(qs, key=lambda q: q["id"])
 
 
-async def resolve_queue(lcu: LCU, arg: str) -> dict:
+def _check_joinable(q: dict) -> dict:
+    k = kind(q)
+    if k in PLAYABLE:
+        return q
+    if k == "clash":
+        raise ValueError(f"{label(q)} ({q['id']}) needs a registered Clash team - do that in the client.")
+    if k == "unavailable":
+        raise ValueError(f"{label(q)} ({q['id']}) isn't open right now.")
+    raise ValueError(f"Queue {q['id']} is an internal/hidden queue the client doesn't let players join. "
+                     "See `queues` for the ones you can.")
+
+
+async def resolve_queue(lcu: LCU, arg: str, joinable: bool = True) -> dict:
     qs = await queues(lcu, available_only=False)
     by_id = {q["id"]: q for q in qs}
-    qid = int(arg) if arg.isdigit() else QUEUE_ALIASES.get(arg.lower())
-    if qid is None:
-        a = arg.lower()
-        hits = [q for q in qs if q.get("queueAvailability") == "Available" and
-                (a in (q.get("description") or "").lower() or a in (q.get("shortName") or "").lower()
-                 or a in (q.get("name") or "").lower())]
-        if not hits:
-            raise ValueError(f"No available queue matches '{arg}'. See `lol queues`.")
-        return hits[0]
-    if qid not in by_id:
-        raise ValueError(f"Queue {qid} doesn't exist on this patch. See `lol queues`.")
-    if by_id[qid].get("queueAvailability") != "Available":
-        raise ValueError(f"Queue {qid} ({by_id[qid].get('description')}) isn't available right now.")
-    return by_id[qid]
+    a = arg.strip().lower()
+    if a.isdigit():
+        q = by_id.get(int(a))
+        if not q:
+            raise ValueError(f"Queue {a} doesn't exist on this patch. See `queues`.")
+        return _check_joinable(q) if joinable else q
+    key = a.replace(" ", "").replace("-", "")
+    if key in QUEUE_ALIASES:
+        for qid in QUEUE_ALIASES[key]:
+            if qid in by_id and kind(by_id[qid]) in PLAYABLE:
+                return by_id[qid]
+        raise ValueError(f"No '{arg}' queue is open right now. See `queues`.")
+    ok = [q for q in qs if kind(q) in PLAYABLE]
+    exact = [q for q in ok if label(q).lower() == a]
+    hits = exact or [q for q in ok if a in label(q).lower()]
+    hits.sort(key=lambda q: (kind(q) == "custom", q["id"]))  # prefer real queues over customs
+    if not hits:
+        raise ValueError(f"No open queue matches '{arg}'. See `queues`.")
+    return hits[0]
 
 
 async def get(lcu: LCU) -> dict | None:
@@ -44,6 +91,31 @@ async def get(lcu: LCU) -> dict | None:
 
 async def create(lcu: LCU, queue_id: int) -> dict:
     return await lcu.post("/lol-lobby/v2/lobby", {"queueId": queue_id})
+
+
+async def create_custom(lcu: LCU, q: dict, name: str, password: str = "") -> dict:
+    """Custom-game lobby built from a custom queue's own settings."""
+    body = {
+        "isCustom": True,
+        "customGameLobby": {
+            "lobbyName": name,
+            "lobbyPassword": password,
+            "configuration": {
+                "gameMode": q.get("gameMode"),
+                "gameMutator": q.get("assetMutator") or "",
+                "gameServerRegion": "",
+                "mapId": q.get("mapId"),
+                "mutators": {"id": (q.get("gameTypeConfig") or {}).get("id")},
+                "spectatorPolicy": "AllAllowed",
+                "teamSize": q.get("numPlayersPerTeam", 5),
+            },
+        },
+    }
+    try:
+        return await lcu.post("/lol-lobby/v2/lobby", body)
+    except LCUError:
+        # newer clients may also want the custom queue id
+        return await lcu.post("/lol-lobby/v2/lobby", {**body, "queueId": q["id"]})
 
 
 async def create_practice_tool(lcu: LCU, name: str = "lol-cli practice") -> dict:
