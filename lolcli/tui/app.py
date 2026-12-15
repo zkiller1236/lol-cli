@@ -290,17 +290,17 @@ class LolApp(App):
         self._dirty = True
 
     async def _ev_lobby(self, etype, _u, data):
-        self.lobby = None if etype == "Delete" else data
+        self.lobby = data if etype != "Delete" and isinstance(data, dict) else None
         self._dirty = True
 
     async def _ev_search(self, etype, _u, data):
-        self.search = None if etype == "Delete" else data
+        self.search = data if etype != "Delete" and isinstance(data, dict) else None
         self._dirty = True
 
     async def _ev_cs(self, etype, _u, data):
         from ..api import champselect as cs
         old = self.session
-        self.session = None if etype == "Delete" else data
+        self.session = data if etype != "Delete" and isinstance(data, dict) else None
         if self.session:
             def my_turn(s):
                 if not s:
@@ -334,8 +334,12 @@ class LolApp(App):
         live = self.phase in ("ChampSelect", "Matchmaking", "ReadyCheck")
         if self._dirty or live:
             self._dirty = False
-            self._render_top()
-            await self._render_view()
+            try:
+                self._render_top()
+                await self._render_view()
+            except Exception as e:  # never let a bad payload kill the TUI
+                self.query_one("#view", Static).update(
+                    Text(f"Display error: {type(e).__name__}: {e}\n(the TUI keeps running)", style="red"))
 
     def _render_top(self) -> None:
         t = Text()
@@ -374,7 +378,7 @@ class LolApp(App):
                 parts.append(Text("Game over. `again` to return to the lobby.", style="cyan"))
             elif self.lobby:
                 parts.append(await render.lobby(self.lobby, "", self.gd, await lobby.member_names(self.lcu, self.lobby)))
-                parts.append(Text("F5 find match · `roles mid top` · `invite <friend>` · `lobby leave`",
+                parts.append(Text("F5 find match · type lanes (`mid top`) or picks · `invite <friend>` · `lobby leave`",
                                   style="dim"))
                 parts.append(render.friends_table(self.friends))
             else:

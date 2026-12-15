@@ -21,12 +21,17 @@ class EventStream:
 
     def __init__(self, lcu: LCU):
         self.lcu = lcu
-        self._handlers: list[tuple[str, Handler]] = []
+        self._handlers: list[tuple[str, bool, Handler]] = []
         self.on_status: Callable[[bool], Awaitable[None] | None] | None = None
         self.connected = False
 
-    def on(self, uri_prefix: str, handler: Handler) -> None:
-        self._handlers.append((uri_prefix, handler))
+    def on(self, uri: str, handler: Handler, prefix: bool = False) -> None:
+        """Subscribe to one exact URI (or, with prefix=True, everything under it).
+
+        Exact by default: "/lol-lobby/v2/lobby" must not also catch
+        "/lol-lobby/v2/lobby/custom/available-bots".
+        """
+        self._handlers.append((uri, prefix, handler))
 
     async def _emit_status(self, up: bool) -> None:
         self.connected = up
@@ -63,8 +68,8 @@ class EventStream:
                             continue
                         ev = msg[2]
                         uri = ev.get("uri", "")
-                        for prefix, handler in self._handlers:
-                            if uri.startswith(prefix):
+                        for want, is_prefix, handler in self._handlers:
+                            if uri == want or (is_prefix and uri.startswith(want)):
                                 try:
                                     r = handler(ev.get("eventType", ""), uri, ev.get("data"))
                                     if asyncio.iscoroutine(r):

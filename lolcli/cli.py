@@ -64,7 +64,7 @@ async def _watch() -> None:
         state["ready"] = pending
 
     async def on_cs(etype, _u, data):
-        if etype == "Delete" or not data:
+        if etype == "Delete" or not isinstance(data, dict):
             state["turn"] = None
             return
         mine = [a for a in cs.all_actions(data)
