@@ -1,0 +1,73 @@
+"""Client lifecycle: phase, summoner, launching, hiding the UI."""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from ..lcu import LCU
+from ..lcu.connection import RIOT_INSTALLS_JSON
+
+DEFAULT_RIOT_CLIENT = r"C:\Riot Games\Riot Client\RiotClientServices.exe"
+
+
+async def phase(lcu: LCU) -> str:
+    return await lcu.get("/lol-gameflow/v1/gameflow-phase")
+
+
+async def session(lcu: LCU) -> dict:
+    return await lcu.get("/lol-gameflow/v1/session", allow_404=True) or {}
+
+
+async def game_mode(lcu: LCU) -> str | None:
+    s = await session(lcu)
+    return (s.get("gameData", {}).get("queue", {}) or {}).get("gameMode") or s.get("map", {}).get("gameMode")
+
+
+async def map_id(lcu: LCU) -> int:
+    s = await session(lcu)
+    return (s.get("gameData", {}).get("queue", {}) or {}).get("mapId") or s.get("map", {}).get("id") or 11
+
+
+async def me(lcu: LCU) -> dict:
+    return await lcu.get("/lol-summoner/v1/current-summoner")
+
+
+async def reconnect(lcu: LCU) -> None:
+    await lcu.post("/lol-gameflow/v1/reconnect")
+
+
+async def play_again(lcu: LCU) -> None:
+    await lcu.post("/lol-lobby/v2/play-again")
+
+
+# The client backend keeps running without its Chromium UI; these endpoints
+# kill and relaunch only the UI process ("headless" mode).
+async def hide_ux(lcu: LCU) -> None:
+    await lcu.post("/riotclient/kill-ux")
+
+
+async def show_ux(lcu: LCU) -> None:
+    await lcu.post("/riotclient/launch-ux")
+
+
+def riot_client_path() -> str:
+    try:
+        data = json.loads(RIOT_INSTALLS_JSON.read_text(encoding="utf-8"))
+        for key in ("rc_live", "rc_default"):
+            if data.get(key) and Path(data[key]).exists():
+                return data[key]
+    except (OSError, ValueError):
+        pass
+    return DEFAULT_RIOT_CLIENT
+
+
+def launch() -> str:
+    """Start League through the Riot Client (which handles login itself)."""
+    exe = riot_client_path()
+    subprocess.Popen(
+        [exe, "--launch-product=league_of_legends", "--launch-patchline=live"],
+        creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+        close_fds=True,
+    )
+    return exe

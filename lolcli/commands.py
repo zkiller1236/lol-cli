@@ -1,0 +1,727 @@
+"""Every user command, shared by `lol <command>` and the TUI command bar.
+
+A command is `async def f(ctx, args) -> str | rich renderable | None`.
+Every action here is explicit and user-triggered: nothing loops, nothing
+accepts or queues on its own.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable
+
+from rich.table import Table
+from rich.text import Text
+
+from . import render
+from .api import champselect as cs
+from .api import gameflow, lobby, perks, social, store
+from .data.static import POSITION_LABEL, Static, position
+from .lcu import LCU
+
+
+class UsageError(Exception):
+    pass
+
+
+@dataclass
+class Ctx:
+    lcu: LCU
+    static: Static
+    in_tui: bool = False
+
+
+@dataclass
+class Command:
+    name: str
+    func: Callable[[Ctx, list[str]], Awaitable[object]]
+    usage: str
+    help: str
+    group: str
+    aliases: tuple[str, ...] = field(default_factory=tuple)
+
+
+REGISTRY: dict[str, Command] = {}
+ALIASES: dict[str, str] = {}
+
+
+def command(name: str, usage: str = "", help: str = "", group: str = "General", aliases=()):
+    def deco(fn):
+        REGISTRY[name] = Command(name, fn, usage, help, group, tuple(aliases))
+        for a in aliases:
+            ALIASES[a] = name
+        return fn
+    return deco
+
+
+def take_flag(args: list[str], *names: str) -> bool:
+    hit = False
+    for n in names:
+        while n in args:
+            args.remove(n)
+            hit = True
+    return hit
+
+
+def take_opt(args: list[str], name: str) -> str | None:
+    if name in args:
+        i = args.index(name)
+        if i + 1 >= len(args):
+            raise UsageError(f"{name} needs a value")
+        val = args[i + 1]
+        del args[i:i + 2]
+        return val
+    return None
+
+
+def need(args: list[str], n: int, usage: str) -> None:
+    if len(args) < n:
+        raise UsageError(f"usage: {usage}")
+
+
+async def dispatch(ctx: Ctx, argv: list[str]):
+    if not argv:
+        return await cmd_help(ctx, [])
+    name = ALIASES.get(argv[0].lower(), argv[0].lower())
+    cmd = REGISTRY.get(name)
+    if not cmd:
+        raise UsageError(f"Unknown command '{argv[0]}'. Try `help`.")
+    return await cmd.func(ctx, list(argv[1:]))
+
+
+# --------------------------------------------------------------------- general
+@command("help", "help [command]", "List commands", aliases=("?",))
+async def cmd_help(ctx: Ctx, args: list[str]):
+    if args:
+        c = REGISTRY.get(ALIASES.get(args[0], args[0]))
+        if not c:
+            raise UsageError(f"Unknown command '{args[0]}'")
+        al = f"  (aliases: {', '.join(c.aliases)})" if c.aliases else ""
+        return f"{c.usage or c.name}\n  {c.help}{al}"
+    t = Table(show_header=False, box=None, pad_edge=False)
+    t.add_column(style="bold cyan", max_width=46)
+    t.add_column(ratio=1)
+    groups: dict[str, list[Command]] = {}
+    for c in REGISTRY.values():
+        groups.setdefault(c.group, []).append(c)
+    for g, cmds in sorted(groups.items(), key=lambda kv: kv[0] == "Debug"):
+        t.add_row(Text(g, style="bold underline"), "")
+        for c in cmds:
+            t.add_row(Text("  " + (c.usage or c.name)), Text(c.help))
+    return t
+
+
+@command("status", "status", "Who you are, client phase, wallet", aliases=("st",))
+async def cmd_status(ctx: Ctx, args):
+    me = await gameflow.me(ctx.lcu)
+    ph = await gameflow.phase(ctx.lcu)
+    w = await store.wallet(ctx.lcu)
+    name = f"{me.get('gameName')}#{me.get('tagLine')}" if me.get("gameName") else me.get("displayName")
+    out = Text()
+    out.append(f"{name}", style="bold")
+    out.append(f"  lvl {me.get('summonerLevel')}   phase: ")
+    out.append(ph, style="cyan")
+    out.append(f"   BE {w['be'] if w['be'] is not None else '?'}   RP {w['rp'] if w['rp'] is not None else '?'}")
+    return out
+
+
+@command("tui", "tui", "Live full-screen view with a command bar (run from your shell)")
+async def cmd_tui(ctx: Ctx, args):
+    return "Run `lol tui` from your shell."
+
+
+@command("watch", "watch", "Print events and ring the bell on match found / your turn (notify only)")
+async def cmd_watch(ctx: Ctx, args):
+    return "Run `lol watch` from your shell."
+
+
+@command("launch", "launch", "Start League through the Riot Client (log in there once)")
+async def cmd_launch(ctx: Ctx, args):
+    exe = gameflow.launch()
+    return f"Started {exe}. Once you're logged in, run `lol ux hide` to drop the client window."
+
+
+@command("ux", "ux hide|show", "Kill/relaunch the client window; the backend keeps running (headless)")
+async def cmd_ux(ctx: Ctx, args):
+    need(args, 1, "ux hide|show")
+    if args[0] in ("hide", "off", "kill"):
+        await gameflow.hide_ux(ctx.lcu)
+        return "Client UI closed. The backend keeps running; `lol ux show` brings it back."
+    await gameflow.show_ux(ctx.lcu)
+    return "Client UI relaunched."
+
+
+@command("api", "api METHOD /path [json]", "Raw LCU request (debugging)", group="Debug")
+async def cmd_api(ctx: Ctx, args):
+    need(args, 2, "api METHOD /path [json]")
+    body = json.loads(" ".join(args[2:])) if len(args) > 2 else None
+    res = await ctx.lcu.request(args[0].upper(), args[1], json_body=body)
+    return json.dumps(res, indent=2, ensure_ascii=False) if res is not None else "(no content)"
+
+
+# ---------------------------------------------------------------------- lobby
+@command("queues", "queues [all]", "List queues you can join right now", group="Lobby & queue")
+async def cmd_queues(ctx: Ctx, args):
+    qs = await lobby.queues(ctx.lcu, available_only=not take_flag(args, "all", "--all"))
+    t = Table(title="Queues", title_justify="left")
+    for c in ("id", "name", "mode", "category"):
+        t.add_column(c)
+    seen = set()
+    for q in qs:
+        label = q.get("description") or q.get("name") or q.get("shortName") or ""
+        if (label, q.get("gameMode")) in seen and not args:
+            continue
+        seen.add((label, q.get("gameMode")))
+        t.add_row(str(q["id"]), label, q.get("gameMode", ""), q.get("category", ""))
+    aliases = ", ".join(f"{k}={v}" for k, v in lobby.QUEUE_ALIASES.items()
+                        if k in ("draft", "ranked", "flex", "blind", "aram", "swift", "arena"))
+    t.caption = f"shortcuts: {aliases}"
+    return t
+
+
+@command("lobby", "lobby [<queue>|practice|leave|start]",
+         "Show the lobby, create one for a queue, a Practice Tool lobby, leave, or start a custom",
+         group="Lobby & queue")
+async def cmd_lobby(ctx: Ctx, args):
+    if not args:
+        lob = await lobby.get(ctx.lcu)
+        if not lob:
+            return "Not in a lobby. `lobby <queue>` to make one (see `queues`)."
+        qname = ""
+        try:
+            q = await lobby.resolve_queue(ctx.lcu, str(lob.get("gameConfig", {}).get("queueId")))
+            qname = q.get("description") or q.get("name") or ""
+        except ValueError:
+            pass
+        return await render.lobby(lob, qname)
+    sub = args[0].lower()
+    if sub == "leave":
+        await lobby.leave(ctx.lcu)
+        return "Left the lobby."
+    if sub in ("practice", "practicetool", "pt"):
+        await lobby.create_practice_tool(ctx.lcu)
+        return "Practice Tool lobby created. `lobby start` to go to champ select."
+    if sub == "start":
+        await lobby.start_custom(ctx.lcu)
+        return "Starting champ select."
+    q = await lobby.resolve_queue(ctx.lcu, " ".join(args))
+    await lobby.create(ctx.lcu, q["id"])
+    hint = "  Set roles with `roles <first> <second>`." if q.get("gameMode") == "CLASSIC" else ""
+    return f"Lobby created: {q.get('description') or q.get('name')} ({q['id']}).{hint}"
+
+
+@command("roles", "roles <first> [second]", "Pre-queue position preferences (draft/ranked)",
+         group="Lobby & queue", aliases=("role", "pos"))
+async def cmd_roles(ctx: Ctx, args):
+    need(args, 1, "roles <first> [second]")
+    first = position(args[0])
+    second = position(args[1]) if len(args) > 1 else ("UNSELECTED" if first == "FILL" else "FILL")
+    await lobby.set_positions(ctx.lcu, first, second)
+    return f"Roles: {POSITION_LABEL[first]} / {POSITION_LABEL[second]}"
+
+
+@command("slot", "slot <1|2> <champion> [role] [skin#]",
+         "Pre-queue champion pick for modes that ask for one (Swiftplay etc.) - experimental",
+         group="Lobby & queue")
+async def cmd_slot(ctx: Ctx, args):
+    need(args, 2, "slot <1|2> <champion> [role]")
+    idx = int(args[0]) - 1
+    champ = await ctx.static.champ_id(args[1])
+    slots = await lobby.player_slots(ctx.lcu)
+    while len(slots) <= idx:
+        slots.append({"championId": -1, "skinId": -1, "positionPreference": "UNSELECTED",
+                      "perks": "", "spell1": 4, "spell2": 14})
+    slot = dict(slots[idx])
+    slot["championId"] = champ
+    slot["skinId"] = champ * 1000  # base skin
+    if len(args) > 2:
+        slot["positionPreference"] = position(args[2])
+    slots[idx] = slot
+    await lobby.set_player_slots(ctx.lcu, slots)
+    return f"Slot {idx + 1}: {await ctx.static.champ_name(champ)} " \
+           f"({POSITION_LABEL.get(slot.get('positionPreference', ''), '-')})"
+
+
+@command("queue", "queue [start|stop]", "Start or stop matchmaking (no argument: show search state)",
+         group="Lobby & queue", aliases=("q",))
+async def cmd_queue(ctx: Ctx, args):
+    sub = args[0].lower() if args else "status"
+    if sub in ("start", "find", "go"):
+        await lobby.search_start(ctx.lcu)
+        return "Searching. When a match pops, run `accept` (or press F2 in the TUI)."
+    if sub in ("stop", "cancel", "leave"):
+        await lobby.search_stop(ctx.lcu)
+        return "Stopped searching."
+    st = await lobby.search_state(ctx.lcu)
+    return render.search(st) if st else "Not searching."
+
+
+@command("find", "find", "Same as `queue start`", group="Lobby & queue")
+async def cmd_find(ctx, args):
+    return await cmd_queue(ctx, ["start"])
+
+
+@command("cancel", "cancel", "Same as `queue stop`", group="Lobby & queue")
+async def cmd_cancel(ctx, args):
+    return await cmd_queue(ctx, ["stop"])
+
+
+@command("accept", "accept", "Accept the ready check", group="Lobby & queue", aliases=("a",))
+async def cmd_accept(ctx: Ctx, args):
+    await lobby.accept(ctx.lcu)
+    return "Accepted."
+
+
+@command("decline", "decline", "Decline the ready check", group="Lobby & queue")
+async def cmd_decline(ctx: Ctx, args):
+    await lobby.decline(ctx.lcu)
+    return "Declined."
+
+
+@command("reconnect", "reconnect", "Reconnect to a running game", group="Lobby & queue")
+async def cmd_reconnect(ctx: Ctx, args):
+    await gameflow.reconnect(ctx.lcu)
+    return "Reconnecting."
+
+
+@command("again", "again", "Play again (back to lobby after a game)", group="Lobby & queue",
+         aliases=("playagain",))
+async def cmd_again(ctx: Ctx, args):
+    await gameflow.play_again(ctx.lcu)
+    return "Back to the lobby."
+
+
+# ---------------------------------------------------------------- champ select
+async def _session(ctx: Ctx) -> dict:
+    s = await cs.session(ctx.lcu)
+    if not s:
+        raise UsageError("Not in champ select.")
+    return s
+
+
+@command("cs", "cs", "Show champ select (teams, bans, timer, whose turn)", group="Champ select")
+async def cmd_cs(ctx: Ctx, args):
+    return await render.champ_select(await _session(ctx), ctx.static)
+
+
+async def _pick_or_ban(ctx: Ctx, kind: str, query: str, lock: bool) -> str:
+    s = await _session(ctx)
+    action = cs.my_action(s, kind)
+    if not action:
+        raise UsageError(f"You have no {kind} to make.")
+    pool = await (cs.bannable(ctx.lcu) if kind == "ban" else cs.pickable(ctx.lcu))
+    champ = await ctx.static.champ_id(query, pool or None)
+    name = await ctx.static.champ_name(champ)
+    await cs.hover(ctx.lcu, action["id"], champ)
+    if not lock:
+        return f"Hovering {name}."
+    if not action.get("isInProgress"):
+        return f"Hovering {name} - it's not your {kind} turn yet; `lock` when it is."
+    await cs.complete(ctx.lcu, action["id"])
+    return f"{'Banned' if kind == 'ban' else 'Locked in'} {name}."
+
+
+@command("hover", "hover <champion>", "Hover / declare a pick intent without locking",
+         group="Champ select", aliases=("h",))
+async def cmd_hover(ctx: Ctx, args):
+    need(args, 1, "hover <champion>")
+    return await _pick_or_ban(ctx, "pick", " ".join(args), lock=False)
+
+
+@command("pick", "pick <champion>", "Hover and lock in a champion", group="Champ select",
+         aliases=("p",))
+async def cmd_pick(ctx: Ctx, args):
+    need(args, 1, "pick <champion>")
+    return await _pick_or_ban(ctx, "pick", " ".join(args), lock=True)
+
+
+@command("ban", "ban <champion> | ban none", "Ban a champion (or skip with `none`)",
+         group="Champ select", aliases=("b",))
+async def cmd_ban(ctx: Ctx, args):
+    need(args, 1, "ban <champion>")
+    if args[0].lower() in ("none", "skip"):
+        s = await _session(ctx)
+        a = cs.my_action(s, "ban", in_progress_only=True)
+        if not a:
+            raise UsageError("It's not your ban turn.")
+        await cs.hover(ctx.lcu, a["id"], 0)
+        await cs.complete(ctx.lcu, a["id"])
+        return "Skipped ban."
+    return await _pick_or_ban(ctx, "ban", " ".join(args), lock=True)
+
+
+@command("lock", "lock", "Lock in whatever you're hovering", group="Champ select", aliases=("l",))
+async def cmd_lock(ctx: Ctx, args):
+    s = await _session(ctx)
+    a = cs.my_action(s, "ban", True) or cs.my_action(s, "pick", True)
+    if not a:
+        raise UsageError("It's not your turn.")
+    if not a.get("championId"):
+        raise UsageError(f"Hover a champion first (`{'ban' if a['type'] == 'ban' else 'hover'} <name>`).")
+    await cs.complete(ctx.lcu, a["id"])
+    return f"Locked {a['type']}: {await ctx.static.champ_name(a['championId'])}."
+
+
+@command("spells", "spells <spell1> <spell2>", "Set summoner spells (flash, ignite, tp, ...)",
+         group="Champ select", aliases=("ss",))
+async def cmd_spells(ctx: Ctx, args):
+    need(args, 2, "spells <spell1> <spell2>")
+    mode = await gameflow.game_mode(ctx.lcu)
+    a = await ctx.static.spell_id(args[0], mode)
+    b = await ctx.static.spell_id(args[1], mode)
+    await cs.set_selection(ctx.lcu, spell1Id=a, spell2Id=b)
+    return f"Spells: {await ctx.static.spell_name(a)} / {await ctx.static.spell_name(b)}"
+
+
+@command("skin", "skin [list | <name or #>]", "List or pick a skin for your champion",
+         group="Champ select")
+async def cmd_skin(ctx: Ctx, args):
+    await _session(ctx)
+    skins = await cs.skins(ctx.lcu)
+    flat = []
+    for sk in skins:
+        flat.append(sk)
+        flat.extend(dict(c, name=f"  {c.get('name')}", isChroma=True) for c in sk.get("childSkins", []))
+    usable = [sk for sk in flat if sk.get("unlocked") and not sk.get("disabled")]
+    if not args or args[0] == "list":
+        t = Table(title="Skins you can use", title_justify="left")
+        t.add_column("#")
+        t.add_column("Skin")
+        for i, sk in enumerate(usable, 1):
+            t.add_row(str(i), sk.get("name", ""))
+        return t
+    q = " ".join(args)
+    if q.isdigit() and 1 <= int(q) <= len(usable):
+        pick = usable[int(q) - 1]
+    else:
+        ql = q.lower()
+        hits = [sk for sk in usable if ql in sk.get("name", "").lower()]
+        if not hits:
+            raise UsageError(f"No owned skin matches '{q}'. `skin list` to see them.")
+        pick = hits[0]
+    await cs.set_selection(ctx.lcu, selectedSkinId=pick["id"])
+    return f"Skin: {pick.get('name', '').strip()}"
+
+
+async def _swap_cmd(ctx: Ctx, args: list[str], kind: str, session_key: str, label: str):
+    s = await _session(ctx)
+    entries = s.get(session_key, [])
+    team = {p["cellId"]: p for p in s.get("myTeam", [])}
+    if not args or args[0] == "list":
+        if not entries:
+            return f"No {label}s possible right now."
+        t = Table(title=f"{label}s", title_justify="left")
+        for c in ("id", "with", "champion", "state"):
+            t.add_column(c)
+        for e in entries:
+            p = team.get(e.get("cellId"), {})
+            t.add_row(str(e["id"]), p.get("gameName") or f"cell {e.get('cellId')}",
+                      await ctx.static.champ_name(p.get("championId")), e.get("state", ""))
+        return t
+    sub = args[0].lower()
+    received = [e for e in entries if e.get("state") == "RECEIVED"]
+    if sub in ("accept", "decline"):
+        if not received:
+            raise UsageError(f"No incoming {label} request.")
+        await cs.swap_respond(ctx.lcu, kind, received[0]["id"], sub == "accept")
+        return f"{label} {sub}ed."
+    if sub == "cancel":
+        sent = [e for e in entries if e.get("state") == "SENT"]
+        if not sent:
+            raise UsageError(f"No outgoing {label} request.")
+        await cs.swap_cancel(ctx.lcu, kind, sent[0]["id"])
+        return f"{label} request cancelled."
+    # target by champion name or cell id
+    target = None
+    if sub.isdigit():
+        target = next((e for e in entries if e.get("cellId") == int(sub) or e.get("id") == int(sub)), None)
+    else:
+        for e in entries:
+            p = team.get(e.get("cellId"), {})
+            if p.get("championId") and sub in (await ctx.static.champ_name(p["championId"])).lower():
+                target = e
+                break
+    if not target:
+        raise UsageError(f"Nobody matching '{sub}' to {label.lower()} with. `{kind[:-1]} list`.")
+    await cs.swap_request(ctx.lcu, kind, target["id"])
+    return f"{label} request sent."
+
+
+@command("trade", "trade [<champ>|accept|decline|cancel]",
+         "Champion trades with teammates (after picks)", group="Champ select")
+async def cmd_trade(ctx: Ctx, args):
+    return await _swap_cmd(ctx, args, "trades", "trades", "Trade")
+
+
+@command("swap", "swap [<cell>|accept|decline|cancel]", "Pick-order swaps", group="Champ select")
+async def cmd_swap(ctx: Ctx, args):
+    return await _swap_cmd(ctx, args, "swaps", "pickOrderSwaps", "Pick-order swap")
+
+
+@command("bench", "bench [<champion>]", "ARAM: show bench or grab a champion from it",
+         group="Champ select")
+async def cmd_bench(ctx: Ctx, args):
+    s = await _session(ctx)
+    if not s.get("benchEnabled"):
+        raise UsageError("This mode has no bench.")
+    bench = [b["championId"] for b in s.get("benchChampions", [])]
+    if not args:
+        names = [await ctx.static.champ_name(c) for c in bench]
+        return "Bench: " + (", ".join(names) or "empty")
+    champ = await ctx.static.champ_id(" ".join(args), set(bench))
+    await cs.bench_swap(ctx.lcu, champ)
+    return f"Took {await ctx.static.champ_name(champ)} from the bench."
+
+
+@command("reroll", "reroll", "ARAM: reroll your champion", group="Champ select")
+async def cmd_reroll(ctx: Ctx, args):
+    await cs.reroll(ctx.lcu)
+    return "Rerolled."
+
+
+# ----------------------------------------------------------------------- runes
+async def _resolve_page(ctx: Ctx, q: str) -> dict:
+    ps = await perks.pages(ctx.lcu)
+    if q.isdigit() and 1 <= int(q) <= len(ps):
+        return ps[int(q) - 1]
+    hits = [p for p in ps if q.lower() in p.get("name", "").lower()]
+    if not hits:
+        raise UsageError(f"No rune page matches '{q}'. `runes` to list them.")
+    return hits[0]
+
+
+@command("runes", "runes [use <page> | rec [champ] [role]]",
+         "List rune pages, switch page, or apply the client's recommended page (--overwrite <page> if slots are full)", group="Runes")
+async def cmd_runes(ctx: Ctx, args):
+    sub = args[0].lower() if args else "list"
+    if sub == "list":
+        ps = await perks.pages(ctx.lcu)
+        t = Table(title="Rune pages", title_justify="left")
+        for c in ("#", "name", "primary", "secondary", "keystone", ""):
+            t.add_column(c)
+        for i, p in enumerate(ps, 1):
+            ks = await ctx.static.perk_name(p["selectedPerkIds"][0]) if p.get("selectedPerkIds") else "-"
+            flags = ("active " if p.get("current") or p.get("isActive") else "") + \
+                    ("" if p.get("isEditable") else "preset")
+            t.add_row(str(i), p.get("name", ""), await ctx.static.style_name(p.get("primaryStyleId", 0)),
+                      await ctx.static.style_name(p.get("subStyleId", 0)), ks, flags)
+        return t
+    if sub == "use":
+        need(args, 2, "runes use <page # or name>")
+        p = await _resolve_page(ctx, " ".join(args[1:]))
+        await perks.set_current(ctx.lcu, p["id"])
+        return f"Active rune page: {p['name']}"
+    if sub in ("rec", "recommend", "auto"):
+        rest = args[1:]
+        overwrite = take_opt(rest, "--overwrite")
+        s = await cs.session(ctx.lcu)
+        champ = role = None
+        if rest:
+            champ = await ctx.static.champ_id(rest[0])
+            if len(rest) > 1:
+                role = position(rest[1])
+        if s:
+            me = cs.my_player(s)
+            champ = champ or me.get("championId") or me.get("championPickIntent")
+            role = role or (me.get("assignedPosition") or "").upper()
+        if not champ:
+            raise UsageError("Which champion? `runes rec <champion> [role]` (or pick one first).")
+        role = role or "NONE"
+        mid = await gameflow.map_id(ctx.lcu)
+        recs = await perks.recommended(ctx.lcu, champ, role, mid)
+        if not recs:
+            raise UsageError("The client has no recommended page for that.")
+        rec = next((r for r in recs if (r.get("position") or "").upper() == role), recs[0])
+        cname = await ctx.static.champ_name(champ)
+        page = perks.page_from_recommendation(
+            rec, f"{perks.CLI_PREFIX}{cname} {POSITION_LABEL.get(role, '')}".strip())
+        over_id = (await _resolve_page(ctx, overwrite))["id"] if overwrite else None
+        await perks.write_page(ctx.lcu, page, over_id)
+        ks = await ctx.static.perk_name(page["selectedPerkIds"][0])
+        return (f"Applied recommended runes for {cname}: {ks} "
+                f"({await ctx.static.style_name(page['primaryStyleId'])} / "
+                f"{await ctx.static.style_name(page['subStyleId'])}) as '{page['name']}'.")
+    raise UsageError("usage: runes [list | use <page> | rec [champion] [role]]")
+
+
+# ---------------------------------------------------------------------- social
+@command("friends", "friends [all]", "Online friends (or everyone with `all`)", group="Social",
+         aliases=("fl",))
+async def cmd_friends(ctx: Ctx, args):
+    return render.friends_table(await social.friends(ctx.lcu), online_only=not args)
+
+
+@command("invite", "invite <friend> [friend ...]", "Invite friends to your lobby", group="Social",
+         aliases=("inv",))
+async def cmd_invite(ctx: Ctx, args):
+    need(args, 1, "invite <friend>")
+    if not await lobby.get(ctx.lcu):
+        raise UsageError("Make a lobby first (`lobby <queue>`).")
+    done = []
+    for q in args:
+        f = await social.find_friend(ctx.lcu, q)
+        await social.invite(ctx.lcu, f["summonerId"])
+        done.append(social.display_name(f))
+    return "Invited " + ", ".join(done)
+
+
+@command("invites", "invites [accept|decline <#>]", "Party invites you received", group="Social")
+async def cmd_invites(ctx: Ctx, args):
+    invs = await social.received_invites(ctx.lcu)
+    if not args:
+        if not invs:
+            return "No pending invites."
+        t = Table(title="Invites", title_justify="left")
+        for c in ("#", "from", "queue"):
+            t.add_column(c)
+        for i, inv in enumerate(invs, 1):
+            t.add_row(str(i), inv.get("fromSummonerName") or str(inv.get("fromSummonerId")),
+                      str((inv.get("gameConfig") or {}).get("queueId", "")))
+        return t
+    sub = args[0].lower()
+    if sub not in ("accept", "decline"):
+        raise UsageError("usage: invites [accept|decline <#>]")
+    if not invs:
+        raise UsageError("No pending invites.")
+    n = int(args[1]) - 1 if len(args) > 1 else 0
+    if not 0 <= n < len(invs):
+        raise UsageError(f"Pick 1-{len(invs)}.")
+    await social.respond_invite(ctx.lcu, invs[n]["invitationId"], sub == "accept")
+    return f"Invite {sub}ed."
+
+
+@command("join", "join <friend>", "Join a friend's open party", group="Social")
+async def cmd_join(ctx: Ctx, args):
+    need(args, 1, "join <friend>")
+    f = await social.find_friend(ctx.lcu, " ".join(args))
+    pty = social.party_of(f)
+    if not pty or not pty.get("partyId"):
+        raise UsageError(f"{social.display_name(f)} isn't showing an open party. Ask them to invite you.")
+    await social.join_party(ctx.lcu, pty["partyId"])
+    return f"Joining {social.display_name(f)}'s party."
+
+
+async def _member(ctx: Ctx, q: str) -> dict:
+    lob = await lobby.get(ctx.lcu)
+    if not lob:
+        raise UsageError("Not in a lobby.")
+    ql = q.lower()
+    for m in lob.get("members", []):
+        if ql in (m.get("gameName") or m.get("summonerName") or "").lower():
+            return m
+    raise UsageError(f"Nobody in the lobby matches '{q}'.")
+
+
+@command("kick", "kick <member>", "Kick someone from your lobby", group="Social")
+async def cmd_kick(ctx: Ctx, args):
+    need(args, 1, "kick <member>")
+    m = await _member(ctx, " ".join(args))
+    await social.kick(ctx.lcu, m["summonerId"])
+    return f"Kicked {m.get('gameName') or m.get('summonerName')}."
+
+
+@command("promote", "promote <member>", "Make someone party leader", group="Social")
+async def cmd_promote(ctx: Ctx, args):
+    need(args, 1, "promote <member>")
+    m = await _member(ctx, " ".join(args))
+    await social.promote(ctx.lcu, m["summonerId"])
+    return f"Promoted {m.get('gameName') or m.get('summonerName')}."
+
+
+@command("party", "party open|closed", "Let friends join without an invite (open) or not",
+         group="Social")
+async def cmd_party(ctx: Ctx, args):
+    need(args, 1, "party open|closed")
+    kind = "open" if args[0].lower() == "open" else "closed"
+    await social.set_party_type(ctx.lcu, kind)
+    return f"Party is now {kind}."
+
+
+@command("chat", "chat <message>", "Send to champ select / lobby chat", group="Social")
+async def cmd_chat(ctx: Ctx, args):
+    need(args, 1, "chat <message>")
+    convs = await social.conversations(ctx.lcu)
+    ph = await gameflow.phase(ctx.lcu)
+    want = ["championSelect"] if ph == "ChampSelect" else ["customGame", "lobby", "party"]
+    conv = next((c for c in convs if c.get("type") in want), None)
+    if not conv:
+        raise UsageError(f"No {'/'.join(want)} chat to send to.")
+    await social.send_message(ctx.lcu, conv["id"], " ".join(args))
+    return None
+
+
+@command("msg", "msg <friend> <message>", "Whisper a friend", group="Social", aliases=("w",))
+async def cmd_msg(ctx: Ctx, args):
+    need(args, 2, "msg <friend> <message>")
+    f = await social.find_friend(ctx.lcu, args[0])
+    await social.send_message(ctx.lcu, f.get("pid") or f["id"], " ".join(args[1:]))
+    return f"-> {social.display_name(f)}: {' '.join(args[1:])}"
+
+
+# ----------------------------------------------------------------------- store
+@command("wallet", "wallet", "Blue Essence and RP balance", group="Store", aliases=("be",))
+async def cmd_wallet(ctx: Ctx, args):
+    w = await store.wallet(ctx.lcu)
+    return f"Blue Essence: {w['be']}   RP: {w['rp']}"
+
+
+@command("store", "store [search] [--affordable] [--all]",
+         "Champions for sale with Blue Essence (unowned by default)", group="Store", aliases=("shop",))
+async def cmd_store(ctx: Ctx, args):
+    affordable = take_flag(args, "--affordable", "-a")
+    show_all = take_flag(args, "--all")
+    if args and args[0].lower() in ("champs", "champions"):
+        args = args[1:]
+    search = " ".join(args).lower()
+    owned = await store.champions_owned(ctx.lcu)
+    items = await store.catalog(ctx.lcu, "CHAMPION")
+    be = (await store.wallet(ctx.lcu))["be"] or 0
+    rows = []
+    for it in items:
+        price = store.be_price(it)
+        if price is None:
+            continue
+        info = owned.get(it["itemId"], {})
+        is_owned = (info.get("ownership") or {}).get("owned", False)
+        if is_owned and not show_all:
+            continue
+        name = info.get("name") or await ctx.static.champ_name(it["itemId"])
+        if search and search not in name.lower():
+            continue
+        if affordable and price > be:
+            continue
+        rows.append((price, name, is_owned, (info.get("freeToPlay"))))
+    t = Table(title=f"Champions for Blue Essence (you have {be} BE)", title_justify="left")
+    for c in ("champion", "BE", ""):
+        t.add_column(c)
+    for price, name, is_owned, f2p in sorted(rows):
+        note = "owned" if is_owned else ("free this week" if f2p else "")
+        t.add_row(name, Text(str(price), style="green" if price <= be else "red"), note)
+    t.caption = "buy with `buy <champion>`"
+    return t
+
+
+@command("buy", "buy <champion> [--yes]",
+         "Buy a champion with Blue Essence (shows a preview unless --yes)", group="Store")
+async def cmd_buy(ctx: Ctx, args):
+    confirmed = take_flag(args, "--yes", "-y", "yes")
+    need(args, 1, "buy <champion> [--yes]")
+    champ = await ctx.static.champ_id(" ".join(args))
+    name = await ctx.static.champ_name(champ)
+    owned = await store.champions_owned(ctx.lcu)
+    if (owned.get(champ, {}).get("ownership") or {}).get("owned"):
+        raise UsageError(f"You already own {name}.")
+    item = next((i for i in await store.catalog(ctx.lcu, "CHAMPION") if i["itemId"] == champ), None)
+    if not item:
+        raise UsageError(f"{name} isn't in the store.")
+    price = store.be_price(item)
+    if price is None:
+        raise UsageError(f"{name} can't be bought with Blue Essence.")
+    be = (await store.wallet(ctx.lcu))["be"] or 0
+    if price > be:
+        raise UsageError(f"{name} costs {price} BE; you have {be}.")
+    if not confirmed:
+        return Text(f"{name} costs {price} BE (you have {be}, leaving {be - price}). "
+                    f"Nothing bought. Run `buy {args[0]} --yes` to confirm.", style="yellow")
+    await store.purchase(ctx.lcu, item)
+    return Text(f"Bought {name} for {price} BE.", style="bold green")
