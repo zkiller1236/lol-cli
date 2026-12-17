@@ -85,6 +85,20 @@ async def handle(ctx, argv: list[str]):
     """Interpret free text by client state. Returns output or raises NotUnderstood/ValueError."""
     from .commands import UsageError, _pick_or_ban  # local import: commands imports us
 
+    # a bare number in champ select picks from the offered champions / ARAM bench
+    if len(argv) == 1 and argv[0].isdigit() and int(argv[0]) <= 10 \
+            and await gameflow.phase(ctx.lcu) == "ChampSelect":
+        s = await cs.session(ctx.lcu) or {}
+        kind, ids = await cs.options(ctx.lcu, s)
+        if ids:
+            i = int(argv[0]) - 1
+            if not 0 <= i < len(ids):
+                raise UsageError(f"Pick 1-{len(ids)}.")
+            if kind == "bench":
+                await cs.bench_swap(ctx.lcu, ids[i])
+                return f"Took {await ctx.static.champ_name(ids[i])} from the bench."
+            return await _pick_or_ban(ctx, "pick", str(ids[i]), lock=False, lock_if_same=True)
+
     try:
         items = await parse(ctx.static, argv)
     except NotUnderstood as e:
@@ -109,6 +123,10 @@ async def handle(ctx, argv: list[str]):
                 return f"Took {await ctx.static.champ_name(cid)} from the bench."
             # PLANNING is for declaring your pick; bans only open in BAN_PICK
             banning = cs.my_action(s, "ban", in_progress_only=True) and cs.phase(s) != "PLANNING"
+            kind_, offered = await cs.options(ctx.lcu, s)
+            if kind_ == "choice" and not banning and cid not in offered:
+                names = ", ".join([await ctx.static.champ_name(c) for c in offered])
+                raise UsageError(f"{await ctx.static.champ_name(cid)} isn't one of your options: {names}.")
             kind = "ban" if banning else "pick"
             # first time hovers; the same champion again locks it in
             return await _pick_or_ban(ctx, kind, str(cid), lock=False, lock_if_same=True)
@@ -242,11 +260,7 @@ async def lane_pool(ctx, lane: str, s: dict | None = None):
         taken = cs.banned_ids(s) | cs.locked_ids(s, exclude_cell=cs.my_cell(s))
     positions = await champ_positions(ctx.lcu)
     base = await ctx.static.base_champions()
-    try:
-        mastery = {m["championId"]: m for m in await ctx.lcu.get(
-            "/lol-champion-mastery/v1/local-player/champion-mastery") or []}
-    except Exception:
-        mastery = {}
+    mastery = await globals()["mastery"](ctx.lcu)
 
     main, other, gone = [], [], []
     for cid in avail:
@@ -290,3 +304,19 @@ async def lane_pool(ctx, lane: str, s: dict | None = None):
                       + ("  `lane " + LANE_WORD.get(lane, lane.lower()) + "` asks a teammate to swap lanes." if s else ""),
                       style="dim"))
     return Group(*parts)
+
+
+_mastery: tuple[float, dict[int, dict]] = (0.0, {})
+
+
+async def mastery(lcu) -> dict[int, dict]:
+    """championId -> mastery entry for you (cached for 2 minutes)."""
+    import time
+    global _mastery
+    if time.monotonic() - _mastery[0] > 120:
+        try:
+            data = await lcu.get("/lol-champion-mastery/v1/local-player/champion-mastery") or []
+            _mastery = (time.monotonic(), {m["championId"]: m for m in data if isinstance(m, dict)})
+        except Exception:
+            _mastery = (time.monotonic(), {})
+    return _mastery[1]

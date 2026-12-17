@@ -66,6 +66,11 @@ still have to pick (`mid`, `jg`, `sup`, ...) lists your champions for it, most
 played first; `champs <lane>` does the same anytime, and `lane <lane>` asks a
 teammate to swap lanes.
 
+Modes that offer you 2-3 champions show them as a numbered list (lanes,
+mastery, which one you're hovering): type `2` or the name, then again to lock
+in. ARAM shows your champion, the bench numbered (`1` swaps with the first
+bench slot) and your rerolls.
+
 After a game, `honor` (or `commend`) lists who you can honor; pick by nickname,
 champion, lane or stat: `honor top frag`, `honor jg`, `honor lux`, `honor windboy`,
 `honor enemy mid`, `honor dmg`, `honor kda`, `honor 3`; `honor skip` to pass.

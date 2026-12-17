@@ -158,3 +158,21 @@ def hovered_this_turn(s: dict, action_id: int, champion_id: int) -> bool:
     return (h.get("game") == (s.get("gameId") or s.get("id")) and h.get("action") == action_id
             and h.get("champion") == champion_id and h.get("on_turn") is True
             and time.time() - h.get("at", 0) < 120)
+
+
+async def subset(lcu: LCU) -> list[int]:
+    """Champion options you must choose from (modes that offer 2-3 champions)."""
+    data = await lcu.get("/lol-lobby-team-builder/champ-select/v1/subset-champion-list", allow_404=True)
+    return [int(c) for c in data or [] if isinstance(c, int) and c > 0]
+
+
+async def options(lcu: LCU, s: dict) -> tuple[str | None, list[int]]:
+    """('choice', ids) when you pick from offered champions, ('bench', ids) for the
+    ARAM bench, else (None, [])."""
+    if s.get("allowSubsetChampionPicks"):
+        ids = await subset(lcu)
+        if ids:
+            return "choice", ids
+    if s.get("benchEnabled"):
+        return "bench", [b.get("championId") for b in s.get("benchChampions") or [] if b.get("championId")]
+    return None, []

@@ -154,6 +154,13 @@ async def _guide(s: dict, st: Static, me: int, ph: str, in_prog: list[dict], my_
     if my_turn and my_turn[0].get("type") == "ban" and ph != "PLANNING":
         t.append("YOUR BAN: ", style="bold black on yellow")
         t.append("type a champion to hover it, the same name again to ban it (`ban none` to skip).")
+    elif my_turn and my_turn[0].get("type") == "pick" and s.get("allowSubsetChampionPicks"):
+        t.append("YOUR PICK: ", style="bold black on yellow")
+        t.append("choose one of your champion options below - type its number or name, "
+                 "the same again to lock in.")
+    elif s.get("benchEnabled") and not my_turn:
+        t.append("ARAM: ", style="bold cyan")
+        t.append("keep your champion, swap with one from the bench (number or name), or `reroll`.")
     elif my_turn and my_turn[0].get("type") == "pick":
         t.append("YOUR PICK: ", style="bold black on yellow")
         t.append("type a champion to hover it, the same name again to lock in"
@@ -180,11 +187,54 @@ async def _guide(s: dict, st: Static, me: int, ph: str, in_prog: list[dict], my_
         t.append("; ".join(bits) + ".")
         if not locked:
             t.append("  You can already type a champion to show your pick.", style="dim")
-    if locked and ph != "FINALIZATION":
+    if locked and ph != "FINALIZATION" and not s.get("benchEnabled"):
         champ = await st.champ_name(mine.get("championId") or (my_pick or {}).get("championId"))
         t.append(f"\nYou're locked in as {champ}. ", style="green")
         t.append("Meanwhile: `runes rec`, `spells ...`, `skin list`.", style="dim")
     return t
+
+
+async def champ_options(s: dict, st: Static, me: int):
+    """Numbered champion offers (pick-from-N modes) or the ARAM bench; None if neither."""
+    from . import smart
+    kind, ids = await cs.options(st.lcu, s)
+    if not kind:
+        return None
+    mine = cs.my_player(s) or {}
+    my_pick = next((a for a in cs.all_actions(s) if a.get("actorCellId") == me and a.get("type") == "pick"), {})
+    current = mine.get("championId") or my_pick.get("championId") or 0
+    locked = bool(my_pick.get("completed"))
+    positions = await smart.champ_positions(st.lcu)
+    mastery = await smart.mastery(st.lcu)
+    taken = cs.locked_ids(s, exclude_cell=me)
+
+    t = Table(box=None, show_header=False, padding=(0, 2), pad_edge=False)
+    for _ in range(5):
+        t.add_column()
+    for i, cid in enumerate(ids, 1):
+        lanes = "/".join(POSITION_LABEL.get(x, x.title()) for x in positions.get(cid, [])[:2]) or "-"
+        lvl = (mastery.get(cid) or {}).get("championLevel")
+        note = Text()
+        if cid == current:
+            note = Text("locked in" if locked else "hovering", style="bold green" if locked else "yellow")
+        elif cid in taken:
+            note = Text("taken", style="dim")
+        t.add_row(Text(str(i), style="bold cyan"), Text(await st.champ_name(cid), style="bold"),
+                  Text(lanes, style="dim"), Text(f"M{lvl}" if lvl else "", style="cyan"), note)
+
+    if kind == "choice":
+        title = Text(f"Your champion options ({len(ids)})", style="bold magenta")
+        hint = Text("Type a number or name to hover it, the same again to lock in.", style="dim") \
+            if not locked else Text("")
+        return Group(title, t, hint)
+    # ARAM bench
+    rerolls = s.get("rerollsRemaining") if s.get("allowRerolling") else 0
+    head = Text("You have ", style="bold")
+    head.append(await st.champ_name(current) if current else "-", style="bold green")
+    head.append(f"   rerolls left: {rerolls}" + (" (`reroll`)" if rerolls else ""), style="")
+    if not ids:
+        return Group(head, Text("Bench is empty.", style="dim"))
+    return Group(head, Text("Bench - type a number or name to swap:", style="bold magenta"), t)
 
 
 async def champ_select(s: dict, st: Static) -> Group:
@@ -249,10 +299,9 @@ async def champ_select(s: dict, st: Static) -> Group:
     ban_line = Text(f"Bans  you: {', '.join(ally_bans) or '-'}   them: {', '.join(enemy_bans) or '-'}")
 
     parts = [header, guide, mine, theirs, ban_line]
-    if s.get("benchEnabled"):
-        bench = [await st.champ_name(b.get("championId")) for b in s.get("benchChampions", [])]
-        parts.append(Text(f"Bench: {', '.join(bench) or '-'}   rerolls left: "
-                          f"{(s.get('rerollsRemaining') if s.get('allowRerolling') else 0)}"))
+    opts = await champ_options(s, st, me)
+    if opts is not None:
+        parts.insert(2, opts)
     for key, label, cmd in (("trades", "Champion trade", "trade"),
                             ("pickOrderSwaps", "Pick-order swap", "swap"),
                             ("positionSwaps", "Lane swap", "lane")):
