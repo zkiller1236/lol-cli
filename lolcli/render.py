@@ -2,12 +2,20 @@
 from __future__ import annotations
 
 from rich.console import Group
+from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from .api import champselect as cs
 from .api.social import display_name
 from .data.static import LANE_WORD, POSITION_LABEL, Static
+
+
+SHORT_LANE = {"TOP": "TOP", "JUNGLE": "JG", "MIDDLE": "MID", "BOTTOM": "BOT", "UTILITY": "SUP",
+              "FILL": "FILL", "UNSELECTED": "-", "": "-"}
+
+MAPS = {11: "Summoner's Rift", 12: "Howling Abyss", 21: "Nexus Blitz", 22: "Convergence",
+        30: "Rings of Wrath", 33: "Swarm"}
 
 
 def _secs(ms: float | int | None) -> str:
@@ -44,35 +52,67 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
         t = Text(label, style="bold green" if m.get("puuid") == (lob.get("localMember") or {}).get("puuid")
                  or m.get("summonerId") == me_id else "")
         if m.get("isLeader"):
-            t.append("  leader", style="yellow")
+            t.append(" ★", style="yellow")
         return t
+
+    map_name = MAPS.get(gc.get("mapId"), "")
+    head = Text(justify="center")
+    if map_name:
+        head.append(map_name.upper(), style="bold")
+        head.append("  ·  ", style="dim")
+    head.append(title, style="bold cyan")
+    parts.append(head)
+
+    def empty(text: str) -> Panel:
+        return Panel(Text(text, style="dim", justify="center"), border_style="grey30")
 
     if gc.get("isCustom") and gc.get("numberOfTeamsInLobby", 2) >= 2:
         size = gc.get("maxTeamSize") or gc.get("numPlayersPerTeam") or 5
-        parts.append(Text(f"Custom game: {title}", style="bold"))
-        teams = Table(expand=False)
-        teams.add_column("Team 1")
-        teams.add_column("Team 2")
-        t1, t2 = gc.get("customTeam100") or [], gc.get("customTeam200") or []
-        for i in range(size):
-            row = []
-            for team in (t1, t2):
-                row.append(await who(team[i]) if i < len(team) else Text("Empty", style="dim"))
-            teams.add_row(*row)
-        parts.append(teams)
+        cols = Table.grid(expand=True, padding=(0, 1))
+        cols.add_column(ratio=1)
+        cols.add_column(ratio=1)
+        teams = []
+        for label, color, team in (("TEAM 1", "blue", gc.get("customTeam100") or []),
+                                   ("TEAM 2", "red", gc.get("customTeam200") or [])):
+            t = Table(show_header=False, expand=True, border_style=color, show_lines=True,
+                      title=label, title_style=f"bold {color}")
+            t.add_column()
+            for i in range(size):
+                t.add_row(await who(team[i]) if i < len(team) else Text("empty  (`bot add`, `invite`)", style="dim"))
+            teams.append(t)
+        cols.add_row(*teams)
+        parts.append(cols)
     else:
-        parts.append(Text(f"Lobby: {title}", style="bold"))
-        t = Table(expand=False)
-        t.add_column("Player")
-        if gc.get("showPositionSelector"):
-            t.add_column("Roles")
-        for m in lob.get("members", []):
-            row = [await who(m)]
+        size = gc.get("maxLobbySize") or 5
+        members = list(lob.get("members", []))
+        mine = [m for m in members if m.get("puuid") == (lob.get("localMember") or {}).get("puuid")]
+        others = [m for m in members if m not in mine]
+        # like the client: you in the middle, party around you, empty slots to invite
+        slots: list[dict | None] = [None] * size
+        mid = size // 2
+        if mine:
+            slots[mid] = mine[0]
+        order = [i for k in range(1, size) for i in (mid - k, mid + k) if 0 <= i < size]
+        for i, m in zip(order, others):
+            slots[i] = m
+        grid = Table.grid(expand=True, padding=(0, 1))
+        for _ in range(size):
+            grid.add_column(ratio=1)
+        cards = []
+        for m in slots:
+            if not m:
+                cards.append(empty("+\ninvite"))
+                continue
+            body = Text(justify="center")
+            body.append_text(await who(m))
             if gc.get("showPositionSelector"):
-                row.append(f"{POSITION_LABEL.get(m.get('firstPositionPreference', ''), '-')} / "
-                           f"{POSITION_LABEL.get(m.get('secondPositionPreference', ''), '-')}")
-            t.add_row(*row)
-        parts.append(t)
+                f = SHORT_LANE.get(m.get("firstPositionPreference", ""), "-")
+                sc = SHORT_LANE.get(m.get("secondPositionPreference", ""), "-")
+                body.append(f"\n{f} / {sc}", style="cyan")
+            is_me = m in mine
+            cards.append(Panel(body, border_style="green" if is_me else "blue"))
+        grid.add_row(*cards)
+        parts.append(grid)
 
     if gc.get("showQuickPlaySlotSelection"):
         slots = (lob.get("localMember") or {}).get("playerSlots") or []
@@ -91,25 +131,40 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
     reasons = explain_restrictions(lob, names)
     if reasons:
         verb = "start" if gc.get("isCustom") else "queue"
-        for r in reasons:
-            parts.append(Text(f"Can't {verb}: {r}", style="bold red"))
+        msg = Text("\n".join(f"Can't {verb}: {r}" for r in reasons), style="bold red", justify="center")
+        parts.append(Panel(msg, border_style="red"))
     else:
-        parts.append(Text("Ready - `lobby start`" if gc.get("isCustom") else "Ready - `queue start` / F5",
-                          style="green"))
+        btn = Text("START GAME  (`lobby start`)" if gc.get("isCustom") else "FIND MATCH  (F5 / `queue start`)",
+                   style="bold green", justify="center")
+        parts.append(Panel(btn, border_style="green"))
     return Group(*parts)
 
 
-def search(state: dict) -> Text:
+def search(state: dict):
     rc = state.get("readyCheck") or {}
     if rc.get("state") == "InProgress":
         resp = rc.get("playerResponse", "None")
+        secs = int(rc.get("timer", 0))
+        left = max(0, 12 - secs)
+        bar = Text("█" * left + "░" * (12 - left), style="yellow")
         if resp == "None":
-            return Text(f"MATCH FOUND - accept? ({int(rc.get('timer', 0))}s)  "
-                        "[accept / decline, F2 / F3 in the TUI]", style="bold yellow")
-        return Text(f"Match found - you {resp.lower()}. Waiting for others...", style="yellow")
+            body = Text(justify="center")
+            body.append("MATCH FOUND\n\n", style="bold yellow")
+            body.append(" ACCEPT ", style="bold black on green")
+            body.append("  F2 / accept      ", style="dim")
+            body.append(" DECLINE ", style="bold white on red")
+            body.append("  F3 / decline\n\n", style="dim")
+            body.append_text(bar)
+            return Panel(body, border_style="yellow")
+        return Panel(Text(f"Match found - you {resp.lower()}. Waiting for the others...", style="yellow",
+                          justify="center"), border_style="yellow")
     if state.get("searchState") == "Searching":
-        return Text(f"In queue {_secs(state.get('timeInQueue'))}  "
-                    f"(estimated {_secs(state.get('estimatedQueueTime'))})", style="cyan")
+        t = Text(justify="center")
+        t.append("IN QUEUE  ", style="bold cyan")
+        t.append(_secs(state.get("timeInQueue")), style="bold")
+        t.append(f"   estimated {_secs(state.get('estimatedQueueTime'))}", style="dim")
+        t.append("     F5 / `decline` to leave", style="dim")
+        return Panel(t, border_style="cyan")
     if state.get("errors"):
         return Text("Queue blocked: " + "; ".join(e.get("message", "?") for e in state["errors"]),
                     style="red")
@@ -237,79 +292,172 @@ async def champ_options(s: dict, st: Static, me: int):
     return Group(head, Text("Bench - type a number or name to swap:", style="bold magenta"), t)
 
 
+class Adaptive:
+    """Render *wide* when there's room, else *narrow* (teams side by side, center below)."""
+
+    def __init__(self, wide, narrow, min_width: int):
+        self.wide, self.narrow, self.min_width = wide, narrow, min_width
+
+    def __rich_console__(self, console, options):
+        yield self.wide if options.max_width >= self.min_width else self.narrow
+
+
+PHASE_TITLE = {"PLANNING": "DECLARE YOUR CHAMPION", "BAN_PICK": "CHOOSE YOUR CHAMPION",
+               "FINALIZATION": "FINALIZATION", "GAME_STARTING": "GAME STARTING"}
+
+
+async def _ban_strip(st: Static, ids: list[int], slots: int, right: bool) -> Text:
+    """[Yasuo] [Zed] [ - ] like the ban icons at the top of the client."""
+    t = Text(justify="right" if right else "left")
+    shown = [c for c in ids if c and c > 0] + [None] * max(0, slots - len([c for c in ids if c and c > 0]))
+    for i, c in enumerate(shown):
+        if i:
+            t.append(" ")
+        if c:
+            t.append(f"[{await st.champ_name(c)}]", style="red strike")
+        else:
+            t.append("[·]", style="dim")
+    return t
+
+
+async def _player_row(s: dict, st: Static, p: dict, idx: int, me: int, in_prog: list[dict],
+                      ally: bool) -> tuple[Text, Text, str]:
+    """Two lines for one team slot (champion / lane + player + spells) and its row style."""
+    cell = p.get("cellId")
+    cid = p.get("championId") or 0
+    acting = next((a for a in in_prog if a.get("actorCellId") == cell), None)
+    lane = POSITION_LABEL.get((p.get("assignedPosition") or "").upper(), "")
+    lane = "" if lane == "-" else lane
+    t = Text(justify="left" if ally else "right")
+    if cid:
+        t.append(await st.champ_name(cid), style="bold")
+    elif acting and acting.get("championId"):
+        t.append(await st.champ_name(acting["championId"]), style="italic yellow")
+    elif p.get("championPickIntent"):
+        t.append(await st.champ_name(p["championPickIntent"]), style="dim italic")
+    else:
+        t.append("—", style="dim")
+    if acting:
+        t.append("  " + ("banning..." if acting.get("type") == "ban" else "picking..."), style="bold yellow")
+    t.append("\n")
+    if lane:
+        t.append(SHORT_LANE.get((p.get("assignedPosition") or "").upper(), lane.upper()) + "  ", style="cyan")
+    # names only when the client provides them (ranked stays anonymous; never looked up)
+    name = p.get("gameName") or (f"Player {idx + 1}" if ally else f"Enemy {idx + 1}")
+    t.append(name + (" (you)" if cell == me else ""), style="bold green" if cell == me else "dim")
+    spells = Text(justify="right" if ally else "left", style="dim")
+    if p.get("spell1Id") or p.get("spell2Id"):   # stacked, like the client's spell icons
+        spells.append(f"{await st.spell_name(p.get('spell1Id'))}\n{await st.spell_name(p.get('spell2Id'))}")
+    style = "on grey15" if cell == me else ""
+    return t, spells, style
+
+
+async def _team(s: dict, st: Static, team: list[dict], me: int, in_prog: list[dict], ally: bool) -> Table:
+    from rich import box
+    t = Table(box=box.ROUNDED, show_header=False, show_lines=True, expand=True, padding=(0, 1),
+              title="YOUR TEAM" if ally else "ENEMY TEAM", title_style="bold blue" if ally else "bold red",
+              title_justify="left" if ally else "right", border_style="blue" if ally else "red")
+    rows = [await _player_row(s, st, p, i, me, in_prog, ally) for i, p in enumerate(team)]
+    has_spells = any(r[1].plain for r in rows)
+    if not ally and has_spells:
+        t.add_column(no_wrap=True)
+    t.add_column(justify="left" if ally else "right", ratio=1)
+    if ally and has_spells:
+        t.add_column(no_wrap=True)
+    for main, spells, style in rows:
+        cells = [main] if not has_spells else ([main, spells] if ally else [spells, main])
+        t.add_row(*cells, style=style)
+    return t
+
+
+async def _loadout(s: dict, st: Static, me: int) -> Text:
+    """Bottom bar: your champion, spells, rune page, skin."""
+    p = cs.my_player(s) or {}
+    t = Text()
+    pick = next((a for a in cs.all_actions(s) if a.get("actorCellId") == me and a.get("type") == "pick"), {})
+    cid = p.get("championId") or pick.get("championId") or p.get("championPickIntent") or 0
+    t.append("Champion ", style="dim")
+    t.append(await st.champ_name(cid) if cid else "—", style="bold")
+    t.append("   Spells ", style="dim")
+    t.append(f"{await st.spell_name(p.get('spell1Id'))} · {await st.spell_name(p.get('spell2Id'))}")
+    try:
+        page = await st.lcu.get("/lol-perks/v1/currentpage", allow_404=True) or {}
+        if page:
+            ks = (page.get("selectedPerkIds") or [0])[0]
+            t.append("   Runes ", style="dim")
+            t.append(page.get("name", "?"))
+            if ks:
+                t.append(f" ({await st.perk_name(ks)})", style="dim")
+    except Exception:
+        pass
+    skin = p.get("selectedSkinId") or 0
+    if p.get("championId") and skin and skin % 1000:
+        t.append("   Skin ", style="dim")
+        t.append(f"#{skin % 1000}")
+    return t
+
+
 async def champ_select(s: dict, st: Static) -> Group:
+    """Laid out like the client: bans + timer on top, your team left, enemy right,
+    choices in the middle, your loadout at the bottom."""
     me = cs.my_cell(s)
     ph = cs.phase(s)
     acts = cs.all_actions(s)
     in_prog = [a for a in acts if a.get("isInProgress")]
     my_turn = [a for a in in_prog if a.get("actorCellId") == me]
 
-    phase_name = {"PLANNING": "Planning", "BAN_PICK": "Bans & picks",
-                  "FINALIZATION": "Final setup", "GAME_STARTING": "Game starting"}.get(ph, ph or "Champ select")
-    header = Text()
-    header.append(f"Champ select - {phase_name}", style="bold")
-    header.append(f"   {int(cs.time_left(s))}s left", style="bold yellow" if my_turn else "")
-    guide = await _guide(s, st, me, ph, in_prog, my_turn)
-
-    def team_table(title: str, team: list[dict], ally: bool) -> Table:
-        t = Table(title=title, title_justify="left", expand=True)
-        t.add_column("#", width=2)
-        t.add_column("Player")
-        t.add_column("Role")
-        t.add_column("Champion")
-        if ally:
-            t.add_column("Spells")
-        return t
-
-    async def fill(t: Table, team: list[dict], ally: bool) -> None:
-        for i, p in enumerate(team):
-            cid = p.get("championId") or 0
-            if cid:
-                champ = Text(await st.champ_name(cid), style="bold")
-            elif p.get("championPickIntent"):
-                champ = Text(await st.champ_name(p["championPickIntent"]) + " (hover)", style="dim")
-            else:
-                hovering = next((a for a in in_prog if a.get("actorCellId") == p.get("cellId")
-                                 and a.get("championId")), None)
-                champ = Text(await st.champ_name(hovering["championId"]) + " ...", style="italic") \
-                    if hovering else Text("-", style="dim")
-            # Names are shown only when the client itself provides them (ranked
-            # lobbies stay anonymous; we never look players up).
-            name = p.get("gameName") or f"Player {i + 1}"
-            if p.get("cellId") == me:
-                name = Text(f"{name} (you)", style="bold green")
-            row = [str(p.get("cellId", "")), name,
-                   POSITION_LABEL.get(p.get("assignedPosition", "").upper(), "-"), champ]
-            if ally:
-                row.append(f"{await st.spell_name(p.get('spell1Id'))} / {await st.spell_name(p.get('spell2Id'))}")
-            t.add_row(*row)
-
-    mine = team_table("Your team", s.get("myTeam", []), True)
-    await fill(mine, s.get("myTeam", []), True)
-    theirs = team_table("Enemy team", s.get("theirTeam", []), False)
-    await fill(theirs, s.get("theirTeam", []), False)
-
+    # ---- top bar: ally bans | timer + phase | enemy bans
     bans = s.get("bans") or {}
-    ally_bans = [await st.champ_name(c) for c in bans.get("myTeamBans", []) if c and c > 0]
-    enemy_bans = [await st.champ_name(c) for c in bans.get("theirTeamBans", []) if c and c > 0]
-    if not ally_bans and not enemy_bans:  # some modes only expose bans through actions
+    ally_b = list(bans.get("myTeamBans") or [])
+    enemy_b = list(bans.get("theirTeamBans") or [])
+    if not [c for c in ally_b + enemy_b if c and c > 0]:   # some modes expose bans only via actions
         for a in acts:
             if a.get("type") == "ban" and a.get("completed") and (a.get("championId") or 0) > 0:
-                (ally_bans if a.get("isAllyAction") else enemy_bans).append(await st.champ_name(a["championId"]))
-    ban_line = Text(f"Bans  you: {', '.join(ally_bans) or '-'}   them: {', '.join(enemy_bans) or '-'}")
+                (ally_b if a.get("isAllyAction") else enemy_b).append(a["championId"])
+    ban_slots = sum(1 for a in acts if a.get("type") == "ban") // 2 or (5 if ally_b or enemy_b else 0)
+    timer = Text(justify="center")
+    timer.append(f"{int(cs.time_left(s))}", style="bold yellow" if my_turn else "bold")
+    if my_turn and not (ph == "PLANNING" and my_turn[0].get("type") == "ban"):
+        timer.append(f"\nYOUR {my_turn[0]['type'].upper()}", style="bold black on yellow")
+    top = Table.grid(expand=True)
+    top.add_column(ratio=3)
+    top.add_column(ratio=2, justify="center")
+    top.add_column(ratio=3, justify="right")
+    top.add_row(await _ban_strip(st, ally_b, ban_slots, False) if ban_slots else Text(""),
+                timer,
+                await _ban_strip(st, enemy_b, ban_slots, True) if ban_slots else Text(""))
 
-    parts = [header, guide, mine, theirs, ban_line]
+    # ---- columns
+    allies = await _team(s, st, s.get("myTeam") or [], me, in_prog, True)
+    enemies = await _team(s, st, s.get("theirTeam") or [], me, in_prog, False)
+    center = [await _guide(s, st, me, ph, in_prog, my_turn)]
     opts = await champ_options(s, st, me)
     if opts is not None:
-        parts.insert(2, opts)
+        center += [Text(""), opts]
     for key, label, cmd in (("trades", "Champion trade", "trade"),
                             ("pickOrderSwaps", "Pick-order swap", "swap"),
                             ("positionSwaps", "Lane swap", "lane")):
         for tr in s.get(key) or []:
             if tr.get("state") == "RECEIVED":
-                parts.append(Text(f"{label} request from cell {tr.get('cellId')} - "
-                                  f"`{cmd} accept` / `{cmd} decline`", style="bold magenta"))
-    return Group(*parts)
+                who = _who(s, tr.get("cellId"), me)
+                center += [Text(""), Text(f"{label} request from {who}:\n`{cmd} accept` / `{cmd} decline`",
+                                          style="bold magenta")]
+    middle = Panel(Group(*center), border_style="dim", padding=(0, 1))
+    wide = Table.grid(expand=True, padding=(0, 1))
+    wide.add_column(ratio=3)
+    wide.add_column(ratio=4)
+    wide.add_column(ratio=3)
+    wide.add_row(allies, middle, enemies)
+    teams = Table.grid(expand=True, padding=(0, 1))
+    teams.add_column(ratio=1)
+    teams.add_column(ratio=1)
+    teams.add_row(allies, enemies)
+    body = Adaptive(wide, Group(teams, middle), min_width=100)
+
+    title = PHASE_TITLE.get(ph, "CHAMP SELECT")
+    return Group(Panel(top, title=f"[bold]{title}[/]", border_style="yellow" if my_turn else "cyan"),
+                 body,
+                 Panel(await _loadout(s, st, me), border_style="dim"))
 
 
 def friends_table(fs: list[dict], online_only: bool = True) -> Table:
