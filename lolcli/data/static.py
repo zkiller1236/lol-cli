@@ -39,6 +39,8 @@ POSITIONS = {
     "sup": "UTILITY", "supp": "UTILITY", "support": "UTILITY", "utility": "UTILITY",
     "fill": "FILL", "any": "FILL", "none": "UNSELECTED", "unselected": "UNSELECTED",
 }
+LANE_WORD = {"TOP": "top", "JUNGLE": "jungle", "MIDDLE": "mid", "BOTTOM": "bot", "UTILITY": "support"}
+
 POSITION_LABEL = {"TOP": "Top", "JUNGLE": "Jungle", "MIDDLE": "Mid", "BOTTOM": "Bot",
                   "UTILITY": "Support", "FILL": "Fill", "UNSELECTED": "-", "": "-"}
 

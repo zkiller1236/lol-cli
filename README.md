@@ -60,6 +60,12 @@ found match it declines the match (that one can give a queue penalty), in champ
 select it declines swap requests. Commands check the client's state first and
 explain instead of sending requests that would fail.
 
+In champ select, the view says what's happening and what you can type (your
+ban/pick turn, who you're waiting for, final setup). Typing a lane while you
+still have to pick (`mid`, `jg`, `sup`, ...) lists your champions for it, most
+played first; `champs <lane>` does the same anytime, and `lane <lane>` asks a
+teammate to swap lanes.
+
 After a game, `honor` (or `commend`) lists who you can honor; pick by nickname,
 champion, lane or stat: `honor top frag`, `honor jg`, `honor lux`, `honor windboy`,
 `honor enemy mid`, `honor dmg`, `honor kda`, `honor 3`; `honor skip` to pass.

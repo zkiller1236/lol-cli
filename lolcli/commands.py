@@ -146,8 +146,8 @@ async def cmd_status(ctx: Ctx, args):
     name = f"{me.get('gameName')}#{me.get('tagLine')}" if me.get("gameName") else me.get("displayName")
     out = Text()
     out.append(f"{name}", style="bold")
-    out.append(f"  lvl {me.get('summonerLevel')}   phase: ")
-    out.append(ph, style="cyan")
+    out.append(f"  lvl {me.get('summonerLevel')}   ")
+    out.append(render.phase_text(ph), style="cyan")
     out.append(f"   BE {w['be'] if w['be'] is not None else '?'}   RP {w['rp'] if w['rp'] is not None else '?'}")
     return out
 
@@ -685,6 +685,23 @@ async def cmd_honor(ctx: Ctx, args):
     return f"Honored {c.label()}{extra}. {left} vote{'s' if left != 1 else ''} left (`honor skip` to finish)."
 
 
+@command("champs", "champs [lane]",
+         "Your champions for a lane (default: your assigned lane), most played first - or just type the lane while picking",
+         group="Champ select", aliases=("pool",))
+async def cmd_champs(ctx: Ctx, args):
+    from . import smart
+    s = await cs.session(ctx.lcu)
+    if args:
+        lane = POSITIONS.get(args[0].lower())
+        if not lane:
+            raise UsageError("Which lane? top, jungle, mid, bot or support.")
+    else:
+        lane = ((cs.my_player(s) or {}).get("assignedPosition") or "").upper() if s else ""
+        if not lane:
+            raise UsageError("Which lane? e.g. `champs mid`" + (" (this mode doesn't assign lanes)." if s else "."))
+    return await smart.lane_pool(ctx, lane, s)
+
+
 # ---------------------------------------------------------------- champ select
 async def _session(ctx: Ctx) -> dict:
     s = await cs.session(ctx.lcu)
@@ -892,9 +909,12 @@ async def cmd_swap(ctx: Ctx, args):
     return await _swap_cmd(ctx, args, "pick-order-swaps", "pickOrderSwaps", "Pick-order swap")
 
 
-@command("lane", "lane [<cell>|accept|decline|cancel]", "Swap assigned positions with a teammate",
+@command("lane", "lane [<lane>|<cell>|accept|decline|cancel]", "Ask a teammate to swap lanes (`lane mid`), or answer a request",
          group="Champ select")
 async def cmd_lane(ctx: Ctx, args):
+    if args and args[0].lower() in POSITIONS:
+        from . import smart
+        return await smart.request_lane_swap(ctx, await _session(ctx), POSITIONS[args[0].lower()])
     return await _swap_cmd(ctx, args, "position-swaps", "positionSwaps", "Lane swap")
 
 

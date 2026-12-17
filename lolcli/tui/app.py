@@ -392,7 +392,8 @@ class LolApp(App):
             t.append(f"{self.me.get('gameName')}#{self.me.get('tagLine')}", style="bold")
             t.append(f"  lvl {self.me.get('summonerLevel')}")
         t.append("   ")
-        t.append(self.phase or "?", style="bold cyan" if self.connected else "red")
+        t.append(render.phase_text(self.phase) if self.connected else (self.phase or "?"),
+                 style="bold cyan" if self.connected else "red")
         if self.wallet:
             t.append(f"   BE {self.wallet.get('be')}  RP {self.wallet.get('rp')}")
         if self.invites:

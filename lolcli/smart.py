@@ -13,7 +13,7 @@ import re
 
 from .api import champselect as cs
 from .api import gameflow, lobby
-from .data.static import POSITION_LABEL, POSITIONS, Static
+from .data.static import LANE_WORD, POSITION_LABEL, POSITIONS, Static
 
 
 class NotUnderstood(Exception):
@@ -113,8 +113,12 @@ async def handle(ctx, argv: list[str]):
             # first time hovers; the same champion again locks it in
             return await _pick_or_ban(ctx, kind, str(cid), lock=False, lock_if_same=True)
         if len(lanes) == 1 and not champs:
+            pick = cs.my_action(s, "pick")
+            if pick and not pick.get("completed"):
+                return await lane_pool(ctx, lanes[0], s)
             return await request_lane_swap(ctx, s, lanes[0])
-        raise UsageError("In champ select: type one champion to hover it, or one lane to ask for a lane swap.")
+        raise UsageError("In champ select: type a champion to hover it, or a lane to list your "
+                         "champions for it (`lane <lane>` asks a teammate to swap).")
 
     lob = await lobby.get(ctx.lcu)
     if not lob:
@@ -199,3 +203,90 @@ async def request_lane_swap(ctx, s: dict, lane: str) -> str:
     await cs.swap_request(ctx.lcu, "position-swaps", swap["id"])
     return f"Asked to swap to {POSITION_LABEL.get(lane, lane)} (`lane cancel` to withdraw)."
 
+
+
+_positions: dict[int, list[str]] = {}
+
+
+async def champ_positions(lcu) -> dict[int, list[str]]:
+    """championId -> the lanes the client recommends it for (first = main lane)."""
+    if not _positions:
+        data = await lcu.get("/lol-perks/v1/recommended-champion-positions") or {}
+        for k, v in data.items():
+            try:
+                _positions[int(k)] = [x.upper() for x in (v or {}).get("recommendedPositions") or []]
+            except (TypeError, ValueError):
+                pass
+    return _positions
+
+
+async def lane_pool(ctx, lane: str, s: dict | None = None):
+    """Your champions recommended for *lane* that you can pick right now, best mastery first."""
+    from rich.columns import Columns
+    from rich.console import Group
+    from rich.text import Text
+    from .api import store
+    from .commands import UsageError
+    lane = lane.upper()
+    if lane in ("FILL", "UNSELECTED", ""):
+        raise UsageError("Pick a real lane: top, jungle, mid, bot or support.")
+    label = POSITION_LABEL.get(lane, lane.title())
+    owned = await store.champions_owned(ctx.lcu)
+    avail = {cid for cid, c in owned.items()
+             if (c.get("ownership") or {}).get("owned") or c.get("freeToPlay")}
+    taken: set[int] = set()
+    if s:
+        pool = await cs.pickable(ctx.lcu)
+        if pool:
+            avail = set(pool)
+        taken = cs.banned_ids(s) | cs.locked_ids(s, exclude_cell=cs.my_cell(s))
+    positions = await champ_positions(ctx.lcu)
+    base = await ctx.static.base_champions()
+    try:
+        mastery = {m["championId"]: m for m in await ctx.lcu.get(
+            "/lol-champion-mastery/v1/local-player/champion-mastery") or []}
+    except Exception:
+        mastery = {}
+
+    main, other, gone = [], [], []
+    for cid in avail:
+        if cid not in base or lane not in positions.get(cid, []):
+            continue
+        entry = (-(mastery.get(cid, {}).get("championPoints") or 0), base[cid]["name"], cid)
+        if cid in taken:
+            gone.append(entry)
+        elif positions[cid][0] == lane:
+            main.append(entry)
+        else:
+            other.append(entry)
+    if not main and not other:
+        raise UsageError(f"None of your champions are recommended for {label}"
+                         + (" (or they're banned/taken)." if gone else "."))
+
+    free = {cid for cid, c in owned.items()
+            if c.get("freeToPlay") and not (c.get("ownership") or {}).get("owned")}
+
+    def cols(entries):
+        items = []
+        for _, name, cid in sorted(entries):
+            t = Text(name, style="bold" if mastery.get(cid) else "")
+            lvl = mastery.get(cid, {}).get("championLevel")
+            if lvl:
+                t.append(f" M{lvl}", style="cyan")
+            if cid in free:
+                t.append(" free", style="green")
+            items.append(t)
+        return Columns(items, padding=(0, 3))
+
+    parts = [Text.assemble((f"Your {label} champions", "bold"),
+                           (f"  ({len(main) + len(other)} available, most played first)", "dim"))]
+    if main:
+        parts += [Text(f"Main {label}", style="bold green"), cols(main)]
+    if other:
+        parts += [Text(f"Also {label}", style="bold yellow"), cols(other)]
+    if gone:
+        parts.append(Text("Banned/taken: " + ", ".join(n for _, n, _ in sorted(gone)), style="dim"))
+    parts.append(Text("Type a name to hover it, the same name again to lock in."
+                      + ("  `lane " + LANE_WORD.get(lane, lane.lower()) + "` asks a teammate to swap lanes." if s else ""),
+                      style="dim"))
+    return Group(*parts)

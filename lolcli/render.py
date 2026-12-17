@@ -7,7 +7,7 @@ from rich.text import Text
 
 from .api import champselect as cs
 from .api.social import display_name
-from .data.static import POSITION_LABEL, Static
+from .data.static import LANE_WORD, POSITION_LABEL, Static
 
 
 def _secs(ms: float | int | None) -> str:
@@ -116,6 +116,77 @@ def search(state: dict) -> Text:
     return Text(f"Search: {state.get('searchState', 'idle')}")
 
 
+PHASES = {
+    None: "Idle - not in a lobby", "None": "Idle - not in a lobby", "Lobby": "In a lobby",
+    "Matchmaking": "Searching for a match", "CheckedIntoTournament": "Checked into Clash",
+    "ReadyCheck": "Match found - accept or decline!", "ChampSelect": "Champ select",
+    "GameStart": "Game is starting", "InProgress": "In game", "Reconnect": "Game waiting - reconnect",
+    "WaitingForStats": "Game over - loading stats", "PreEndOfGame": "Post-game - honor vote",
+    "EndOfGame": "Post-game", "TerminatedInError": "Game ended with an error",
+}
+
+
+def phase_text(ph) -> str:
+    return PHASES.get(ph, str(ph))
+
+
+def _who(s: dict, cell: int, me: int) -> str:
+    """'you', 'your Jungle', 'the enemy team'... for an actor cell."""
+    if cell == me:
+        return "you"
+    for i, p in enumerate(s.get("myTeam") or []):
+        if p.get("cellId") == cell:
+            lane = POSITION_LABEL.get((p.get("assignedPosition") or "").upper(), "")
+            return f"your {lane}" if lane and lane != "-" else (p.get("gameName") or f"ally {i + 1}")
+    return "the enemy team"
+
+
+async def _guide(s: dict, st: Static, me: int, ph: str, in_prog: list[dict], my_turn: list[dict]) -> Text:
+    """One or two plain-language lines: what's happening and what you can type."""
+    t = Text()
+    mine = cs.my_player(s) or {}
+    my_pick = next((a for a in cs.all_actions(s) if a.get("actorCellId") == me and a.get("type") == "pick"), None)
+    locked = bool(my_pick and my_pick.get("completed")) or (mine.get("championId") and not my_pick)
+    lane = POSITION_LABEL.get((mine.get("assignedPosition") or "").upper(), "")
+    lane_word = LANE_WORD.get((mine.get("assignedPosition") or "").upper(), "")
+    if lane and lane != "-":
+        t.append(f"Your lane: {lane}.  ", style="bold")
+    if my_turn and my_turn[0].get("type") == "ban" and ph != "PLANNING":
+        t.append("YOUR BAN: ", style="bold black on yellow")
+        t.append("type a champion to hover it, the same name again to ban it (`ban none` to skip).")
+    elif my_turn and my_turn[0].get("type") == "pick":
+        t.append("YOUR PICK: ", style="bold black on yellow")
+        t.append("type a champion to hover it, the same name again to lock in"
+                 + (f" (`{lane_word}` lists your {lane} champions)." if lane_word else "."))
+    elif ph == "PLANNING":
+        t.append("Planning: ", style="bold cyan")
+        t.append("show your team what you want to play - type a champion"
+                 + (f" (or `{lane_word}` to see your {lane} champions)" if lane_word else "")
+                 + ". Bans start when the timer ends.")
+    elif ph == "FINALIZATION":
+        t.append("Everyone has picked. ", style="bold cyan")
+        t.append("Final setup before the game starts: `runes rec`, `spells flash ignite`, `skin list`, "
+                 "`trade <champ>`.")
+    elif in_prog:
+        kinds = {}
+        for a in in_prog:
+            kinds.setdefault(a.get("type"), []).append(_who(s, a.get("actorCellId"), me))
+        bits = []
+        for kind, who in kinds.items():
+            who = list(dict.fromkeys(who))
+            verb = {"ban": "banning", "pick": "picking"}.get(kind, kind)
+            bits.append(f"{' and '.join(who)} {'is' if len(who) == 1 else 'are'} {verb}")
+        t.append("Waiting: ", style="bold")
+        t.append("; ".join(bits) + ".")
+        if not locked:
+            t.append("  You can already type a champion to show your pick.", style="dim")
+    if locked and ph != "FINALIZATION":
+        champ = await st.champ_name(mine.get("championId") or (my_pick or {}).get("championId"))
+        t.append(f"\nYou're locked in as {champ}. ", style="green")
+        t.append("Meanwhile: `runes rec`, `spells ...`, `skin list`.", style="dim")
+    return t
+
+
 async def champ_select(s: dict, st: Static) -> Group:
     me = cs.my_cell(s)
     ph = cs.phase(s)
@@ -123,13 +194,12 @@ async def champ_select(s: dict, st: Static) -> Group:
     in_prog = [a for a in acts if a.get("isInProgress")]
     my_turn = [a for a in in_prog if a.get("actorCellId") == me]
 
+    phase_name = {"PLANNING": "Planning", "BAN_PICK": "Bans & picks",
+                  "FINALIZATION": "Final setup", "GAME_STARTING": "Game starting"}.get(ph, ph or "Champ select")
     header = Text()
-    header.append(f"{ph or 'CHAMP SELECT'}  {int(cs.time_left(s))}s", style="bold")
-    if my_turn:
-        header.append(f"   YOUR TURN: {my_turn[0]['type'].upper()}", style="bold black on yellow")
-    elif in_prog:
-        header.append("   waiting on " + ", ".join(
-            f"cell {a['actorCellId']} ({a['type']})" for a in in_prog), style="dim")
+    header.append(f"Champ select - {phase_name}", style="bold")
+    header.append(f"   {int(cs.time_left(s))}s left", style="bold yellow" if my_turn else "")
+    guide = await _guide(s, st, me, ph, in_prog, my_turn)
 
     def team_table(title: str, team: list[dict], ally: bool) -> Table:
         t = Table(title=title, title_justify="left", expand=True)
@@ -178,7 +248,7 @@ async def champ_select(s: dict, st: Static) -> Group:
                 (ally_bans if a.get("isAllyAction") else enemy_bans).append(await st.champ_name(a["championId"]))
     ban_line = Text(f"Bans  you: {', '.join(ally_bans) or '-'}   them: {', '.join(enemy_bans) or '-'}")
 
-    parts = [header, mine, theirs, ban_line]
+    parts = [header, guide, mine, theirs, ban_line]
     if s.get("benchEnabled"):
         bench = [await st.champ_name(b.get("championId")) for b in s.get("benchChampions", [])]
         parts.append(Text(f"Bench: {', '.join(bench) or '-'}   rerolls left: "
