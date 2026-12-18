@@ -22,7 +22,7 @@ from . import render
 from .api import champselect as cs
 from .api import gameflow, honor, lobby, market, perks, social, store
 from .data.static import POSITION_LABEL, POSITIONS, Static, position
-from .lcu import LCU, LCUError
+from .lcu import LCU, ClientNotRunning, LCUError
 
 
 class UsageError(Exception):
@@ -252,6 +252,47 @@ async def cmd_custom(ctx: Ctx, args):
 async def cmd_launch(ctx: Ctx, args):
     exe = gameflow.launch()
     return f"Started {exe}. Once you're logged in, run `lol ux hide` to drop the client window."
+
+
+@command("close", "close [lol] [--force]",
+         "Close League and the Riot Client (`close lol`: only League). Refuses in a game / matchmade champ select",
+         aliases=("shutdown",))
+async def cmd_close(ctx: Ctx, args):
+    from .lcu import riotclient
+    rest = list(args)
+    force = take_flag(rest, "--force", "-f")
+    lol_only = bool(rest) and rest[0].lower() in ("lol", "league", "client")
+    out = []
+    try:
+        phase = await gameflow.phase(ctx.lcu)
+    except ClientNotRunning:
+        phase = None
+    if phase is not None and not force:
+        if phase in ("InProgress", "GameStart", "Reconnect"):
+            raise UsageError("You're in a game - closing now would leave it. Add --force if you mean it.")
+        if phase == "ChampSelect":
+            s = await cs.session(ctx.lcu) or {}
+            if not s.get("showQuitButton"):
+                raise UsageError("You're in champ select of a matchmade game - closing is a dodge. "
+                                 "Add --force if you mean it.")
+        if phase == "ReadyCheck":
+            raise UsageError("A match was found - `decline` it first (or add --force).")
+    if phase is not None:
+        if phase == "Matchmaking":
+            out.append("Left the queue.")
+        await ctx.lcu.post("/process-control/v1/process/quit")
+        out.append("League client closed.")
+    else:
+        out.append("League client wasn't running.")
+    if not lol_only:
+        if riotclient.running() and await riotclient.quit_client():
+            out.append("Riot Client closed.")
+        elif not riotclient.running():
+            out.append("Riot Client wasn't running.")
+        else:
+            out.append("Couldn't reach the Riot Client - close it from the tray.")
+    out.append("`launch` starts everything again.")
+    return " ".join(out)
 
 
 @command("ux", "ux hide|show", "Close the client window (it keeps running; the TUI keeps it closed - F9) or bring it back")

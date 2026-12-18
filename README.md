@@ -112,6 +112,12 @@ Debug: `lol api GET /lol-gameflow/v1/session`, `python tools/dump_endpoints.py p
 - Loot / Orange Essence crafting, full chat client
 - Linux (Wine) client discovery
 
+## Closing
+
+`close` quits League and the Riot Client cleanly (their own quit calls, no
+process killing); `close lol` quits only League. It refuses during a game, a
+found match or matchmade champ select unless you add `--force`.
+
 ## Headless
 
 `ux hide` (F9 in the TUI) closes the client window; the client keeps running.
