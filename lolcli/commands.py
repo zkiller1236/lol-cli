@@ -256,7 +256,7 @@ async def cmd_launch(ctx: Ctx, args):
 
 @command("close", "close [lol] [--force]",
          "Close League and the Riot Client (`close lol`: only League). Refuses in a game / matchmade champ select",
-         aliases=("shutdown",))
+         aliases=("shutdown", "quit"))
 async def cmd_close(ctx: Ctx, args):
     from .lcu import riotclient
     rest = list(args)

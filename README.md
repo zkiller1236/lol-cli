@@ -96,7 +96,7 @@ alias rm go
 In a custom lobby: `team 1` / `team 2` / `team spec` (plain `team` switches sides).
 `leave` also quits a custom game's champ select (like the client's Quit button);
 in matchmade champ select it refuses, since that would be a dodge. In the TUI,
-`exit`/`quit` close the TUI itself - use `leave`.
+`exit` closes the TUI itself - use `leave`.
 
 Custom games: `custom` (list), `custom draft`, `custom aram --name My Game --password x`,
 `bot add lux easy team2 mid`, `bot remove lux`, `team 2`, `lobby start`.
@@ -115,7 +115,7 @@ Debug: `lol api GET /lol-gameflow/v1/session`, `python tools/dump_endpoints.py p
 ## Closing
 
 `close` quits League and the Riot Client cleanly (their own quit calls, no
-process killing); `close lol` quits only League. It refuses during a game, a
+process killing); `quit` is the same. `close lol` quits only League. It refuses during a game, a
 found match or matchmade champ select unless you add `--force`.
 
 ## Headless

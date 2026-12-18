@@ -553,7 +553,7 @@ class LolApp(App):
             return
         inp.history.append(line)
         inp.pos = len(inp.history)
-        if line in ("quit", "exit"):
+        if line == "exit":
             self.exit()
             return
         await self._execute(line)
