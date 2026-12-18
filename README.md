@@ -60,6 +60,9 @@ found match it declines the match (that one can give a queue penalty), in champ
 select it declines swap requests. Commands check the client's state first and
 explain instead of sending requests that would fail.
 
+Swiftplay shows the PRIORITY ROLE (the role the queue is short on, faster
+queue) and stars your picks that use it; `prio` lists your champions for it.
+
 In champ select, the view says what's happening and what you can type (your
 ban/pick turn, who you're waiting for, final setup). Typing a lane while you
 still have to pick (`mid`, `jg`, `sup`, ...) lists your champions for it, most

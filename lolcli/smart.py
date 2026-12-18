@@ -300,9 +300,13 @@ async def lane_pool(ctx, lane: str, s: dict | None = None):
         parts += [Text(f"Also {label}", style="bold yellow"), cols(other)]
     if gone:
         parts.append(Text("Banned/taken: " + ", ".join(n for _, n, _ in sorted(gone)), style="dim"))
-    parts.append(Text("Type a name to hover it, the same name again to lock in."
-                      + ("  `lane " + LANE_WORD.get(lane, lane.lower()) + "` asks a teammate to swap lanes." if s else ""),
-                      style="dim"))
+    word = LANE_WORD.get(lane, lane.lower())
+    if s:
+        hint = ("Type a name to hover it, the same name again to lock in.  `lane " + word
+                + "` asks a teammate to swap lanes.")
+    else:
+        hint = f"In Swiftplay, `<champion> {word}` puts it in a pick slot (e.g. `lux {word}`)."
+    parts.append(Text(hint, style="dim"))
     return Group(*parts)
 
 

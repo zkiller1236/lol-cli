@@ -52,7 +52,7 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
         t = Text(label, style="bold green" if m.get("puuid") == (lob.get("localMember") or {}).get("puuid")
                  or m.get("summonerId") == me_id else "")
         if m.get("isLeader"):
-            t.append(" ★", style="yellow")
+            t.append(" ♛", style="yellow")
         return t
 
     map_name = MAPS.get(gc.get("mapId"), "")
@@ -114,6 +114,13 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
         grid.add_row(*cards)
         parts.append(grid)
 
+    prio = [p.upper() for p in lob.get("scarcePositions") or []]
+    if prio:
+        banner = Text(justify="center")
+        banner.append(" PRIORITY ROLE ", style="bold black on yellow")
+        banner.append("  " + " · ".join(POSITION_LABEL.get(p, p.title()) for p in prio), style="bold yellow")
+        banner.append("   play one of these for a faster queue", style="dim")
+        parts.append(banner)
     if gc.get("showQuickPlaySlotSelection"):
         slots = (lob.get("localMember") or {}).get("playerSlots") or []
         line = Text("Your picks: ")
@@ -122,7 +129,16 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
             if i > 1:
                 line.append("   ")
             line.append(f"{i}. {champ}", style="bold" if sl.get("championId") else "dim")
-            line.append(f" ({POSITION_LABEL.get(sl.get('positionPreference') or '', '-')})")
+            pos = (sl.get("positionPreference") or "").upper()
+            line.append(f" ({POSITION_LABEL.get(pos, '-')}")
+            if pos in prio:
+                line.append(" ★ priority", style="bold yellow")
+            line.append(")")
+        if prio and not any((sl.get("positionPreference") or "").upper() in prio for sl in slots):
+            word = LANE_WORD.get(prio[0], prio[0].lower())
+            line.append(f"\nTip: none of your picks is a priority role - e.g. `<champ> {word}` "
+                        f"(`prio` lists your {POSITION_LABEL.get(prio[0], prio[0].title())} champions)",
+                        style="dim")
         parts.append(line)
     pending = [i for i in lob.get("invitations", []) if i.get("state") == "Pending"]
     if pending:

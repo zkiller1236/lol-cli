@@ -702,6 +702,20 @@ async def cmd_champs(ctx: Ctx, args):
     return await smart.lane_pool(ctx, lane, s)
 
 
+@command("prio", "prio", "Priority (in-demand) roles in this lobby, and your champions for them",
+         group="Lobby & queue", aliases=("priority", "priorityrole"))
+async def cmd_prio(ctx: Ctx, args):
+    from . import smart
+    lob = await _lobby(ctx)
+    prio = [p.upper() for p in lob.get("scarcePositions") or []]
+    if not prio:
+        raise UsageError("This lobby has no priority role right now (every role queues the same).")
+    names = " · ".join(POSITION_LABEL.get(p, p.title()) for p in prio)
+    pool = await smart.lane_pool(ctx, prio[0], None)
+    return Group(Text(f"Priority role: {names} - play one of these for a faster queue.", style="bold yellow"),
+                 pool)
+
+
 # ---------------------------------------------------------------- champ select
 async def _session(ctx: Ctx) -> dict:
     s = await cs.session(ctx.lcu)
