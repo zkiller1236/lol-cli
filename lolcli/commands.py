@@ -387,13 +387,23 @@ DIFF_LABEL = {"RSINTRO": "intro", "INTRO": "intro", "RSBEGINNER": "beginner", "E
               "RSINTERMEDIATE": "intermediate", "MEDIUM": "medium", "HARD": "hard", "RSDOOMBOTS": "doom"}
 
 
-@command("leave", "leave", "Leave the lobby (also stops the queue)", group="Lobby & queue",
-         aliases=("exit",))
+@command("leave", "leave", "Leave the lobby (stops the queue; in custom champ select: quit it)",
+         group="Lobby & queue", aliases=("exit",))
 async def cmd_leave(ctx: Ctx, args):
     phase = await gameflow.phase(ctx.lcu)
     if phase == "ChampSelect":
-        raise UsageError("You're in champ select - leaving now is a dodge. Close the client "
-                         "(`ux show`, then quit) if you really mean it.")
+        s = await cs.session(ctx.lcu) or {}
+        if not s.get("showQuitButton"):
+            raise UsageError("You're in champ select of a matchmade game - leaving now is a dodge "
+                             "(penalty). Close the client (`ux show`, then quit) if you really mean it.")
+        if cs.phase(s) == "GAME_STARTING":
+            raise UsageError("Too late - the game is starting.")
+        if s.get("isLegacyChampSelect") and s.get("isSpectating"):
+            await ctx.lcu.post("/lol-lobby/v1/lobby/custom/cancel-champ-select")
+        else:
+            await ctx.lcu.post("/lol-lobby-team-builder/champ-select/v1/session/quit")
+        warn = ("  (Final countdown: the game may still start.)" if cs.phase(s) == "FINALIZATION" else "")
+        return "Left champ select." + warn
     if phase in ("InProgress", "GameStart", "Reconnect"):
         raise UsageError("You're in a game.")
     return await cmd_lobby(ctx, ["leave"])
