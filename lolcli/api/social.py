@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from rapidfuzz import fuzz, process
 
@@ -22,14 +23,35 @@ async def friends(lcu: LCU) -> list[dict]:
     return await lcu.get("/lol-chat/v1/friends") or []
 
 
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "@": "a", "$": "s"})
+
+
+def _loose(s: str) -> str:
+    """Lowercase, no spaces/symbols, leetspeak undone: 'Ju5tCyan' -> 'justcyan'."""
+    return re.sub(r"[^a-z]", "", norm(s).translate(_LEET))
+
+
 async def find_friend(lcu: LCU, query: str) -> dict:
+    """Exact Riot ID / name, then prefix, then substring (leetspeak-tolerant, online friends
+    first), then fuzzy."""
     fs = await friends(lcu)
-    q = norm(query)
+    q = norm(query.split("#")[0])
+    online = lambda f: f.get("availability") not in (None, "", "offline")   # noqa: E731
     for f in fs:
-        if q in (norm(display_name(f)), norm(f.get("gameName", ""))):
+        if norm(query) in (norm(display_name(f)), norm(f.get("gameName", ""))) or \
+                q == norm(f.get("gameName", "")):
             return f
-    names = {i: norm(f.get("gameName") or display_name(f)) for i, f in enumerate(fs)}
-    best = process.extractOne(q, names, scorer=fuzz.WRatio, score_cutoff=70)
+    lq = _loose(query.split("#")[0])
+    for test in (lambda n: n.startswith(lq), lambda n: lq in n):
+        hits = [f for f in fs if lq and test(_loose(f.get("gameName") or display_name(f)))]
+        if len(hits) > 1 and any(online(f) for f in hits):
+            hits = [f for f in hits if online(f)]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise ValueError(f"'{query}' matches " + ", ".join(display_name(f) for f in hits) + ".")
+    names = {i: _loose(f.get("gameName") or display_name(f)) for i, f in enumerate(fs)}
+    best = process.extractOne(lq, names, scorer=fuzz.WRatio, score_cutoff=75)
     if not best:
         raise ValueError(f"No friend matches '{query}'.")
     return fs[best[2]]

@@ -1045,10 +1045,23 @@ async def cmd_runes(ctx: Ctx, args):
 
 
 # ---------------------------------------------------------------------- social
-@command("friends", "friends [all]", "Online friends (or everyone with `all`)", group="Social",
+@command("friends", "friends [all | <name> | join/invite/msg <name>]", "Online friends (everyone with `all`)", group="Social",
          aliases=("fl",))
 async def cmd_friends(ctx: Ctx, args):
-    return render.friends_table(await social.friends(ctx.lcu), online_only=not args)
+    if args:
+        sub = args[0].lower()
+        if sub in ("join", "invite", "inv", "msg", "w", "whisper", "chat"):
+            target = {"inv": "invite", "w": "msg", "whisper": "msg"}.get(sub, sub)
+            return await dispatch(ctx, [target] + list(args[1:]))
+        if sub not in ("all", "-a", "--all"):
+            # `friends <name>`: show just the matching friend
+            try:
+                f = await social.find_friend(ctx.lcu, " ".join(args))
+            except ValueError as e:
+                raise UsageError(str(e)) from None
+            return render.friends_table([f], online_only=False)
+        return render.friends_table(await social.friends(ctx.lcu), online_only=False)
+    return render.friends_table(await social.friends(ctx.lcu), online_only=True)
 
 
 @command("invite", "invite <friend> [friend ...]", "Invite friends to your lobby", group="Social",

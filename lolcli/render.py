@@ -460,21 +460,37 @@ async def champ_select(s: dict, st: Static) -> Group:
                  Panel(await _loadout(s, st, me), border_style="dim"))
 
 
-def friends_table(fs: list[dict], online_only: bool = True) -> Table:
+STATUS_TEXT = {"chat": ("Online", "green"), "away": ("Away", "yellow"), "dnd": ("Busy", "red"),
+               "mobile": ("Mobile", "dim"), "offline": ("Offline", "dim")}
+ACTIVITY_TEXT = {"outOfGame": "In client", "hosting_NORMAL": "In a lobby", "hosting_RANKED_SOLO_5x5": "In a lobby",
+                 "inQueue": "In queue", "championSelect": "Champ select", "inGame": "In game",
+                 "spectating": "Spectating", "tutorial": "Tutorial"}
+
+
+def friends_table(fs: list[dict], online_only: bool = True) -> Group:
+    from .api.social import party_of
     order = {"chat": 0, "dnd": 1, "away": 2, "mobile": 3, "offline": 4}
-    t = Table(title="Friends", title_justify="left")
+    t = Table(title="Friends" + ("" if online_only else " (all)"), title_justify="left")
     t.add_column("Name")
     t.add_column("Status")
-    t.add_column("Activity")
+    t.add_column("Doing")
     shown = [f for f in fs if not online_only or f.get("availability") in ("chat", "away", "dnd")]
     for f in sorted(shown, key=lambda f: (order.get(f.get("availability"), 9), display_name(f).lower())):
         lol = f.get("lol") or {}
-        activity = lol.get("gameStatus", "") if f.get("productName", "League") else ""
+        gs = lol.get("gameStatus", "")
+        activity = ACTIVITY_TEXT.get(gs) or ("In a lobby" if gs.startswith("hosting") else gs)
         if f.get("product") and f.get("product") != "league_of_legends":
             activity = f.get("productName") or f.get("product")
-        style = {"chat": "green", "away": "yellow", "dnd": "red"}.get(f.get("availability"), "dim")
-        t.add_row(display_name(f), Text(f.get("availability", ""), style=style), activity)
-    return t
+        if f.get("availability") in (None, "", "offline", "mobile"):
+            activity = ""
+        doing = Text(activity)
+        if party_of(f) and (party_of(f) or {}).get("partyId"):
+            doing.append("  open party - `join " + (f.get("gameName") or "") + "`", style="cyan")
+        label, style = STATUS_TEXT.get(f.get("availability", ""), (f.get("availability", ""), "dim"))
+        t.add_row(display_name(f), Text(label, style=style), doing)
+    if not shown:
+        t.add_row(Text("nobody online" if online_only else "no friends", style="dim"), "", "")
+    return Group(t, Text("`friends all` · `invite <name>` · `join <name>` · `msg <name> <text>`", style="dim"))
 
 
 def honor_ballot(cands, votes: int) -> Text:
