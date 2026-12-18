@@ -1048,26 +1048,46 @@ async def cmd_runes(ctx: Ctx, args):
         if not recs:
             raise UsageError(f"The client has no recommended runes for {cname}.")
         if choice is None:
-            out = Text(f"Recommended runes - {cname} {POSITION_LABEL.get(role, '')}".rstrip() + "\n",
-                       style="bold")
+            from rich.columns import Columns
+
+            def tag(x: str) -> str:   # kBurstDamage -> burst damage
+                return re.sub(r"(?<!^)(?=[A-Z])", " ", x.removeprefix("k")).lower()
+
+            cards = []
             for i, r in enumerate(recs, 1):
                 ids = [p["id"] if isinstance(p, dict) else p for p in r.get("perks", [])]
-                tags = ", ".join(x.removeprefix("k").lower() for x in (
-                    r.get("primaryRecommendationAttribute"), r.get("secondaryRecommendationAttribute")) if x)
-                spells = " / ".join([await ctx.static.spell_name(x) for x in r.get("summonerSpellIds") or []])
-                out.append(f"{i}  ", style="bold cyan")
-                out.append(await ctx.static.perk_name(ids[0]) if ids else "-", style="bold")
-                out.append(f"  {await ctx.static.style_name(r['primaryPerkStyleId'])} / "
-                           f"{await ctx.static.style_name(r['secondaryPerkStyleId'])}")
+                prim = await ctx.static.style_name(r["primaryPerkStyleId"])
+                sec = await ctx.static.style_name(r["secondaryPerkStyleId"])
+                body = Text()
+                body.append(prim.upper() + "\n", style="bold yellow")
+                if ids:
+                    body.append(" ◆ " + await ctx.static.perk_name(ids[0]) + "\n", style="bold")
+                for x in ids[1:4]:
+                    body.append(" · " + await ctx.static.perk_name(x) + "\n")
+                body.append(sec.upper() + "\n", style="bold cyan")
+                for x in ids[4:6]:
+                    body.append(" · " + await ctx.static.perk_name(x) + "\n")
+                shards = [await ctx.static.perk_name(x) for x in ids[6:9]]
+                if shards:
+                    body.append("Shards ", style="dim")
+                    short = {"Adaptive Force": "Adaptive", "Health Scaling": "Health+", "Attack Speed": "Att.Speed",
+                             "Ability Haste": "Haste", "Move Speed": "Move", "Tenacity and Slow Resist": "Tenacity",
+                             "Scaling Health": "Health+", "Scaling Bonus Health": "Health+"}
+                    body.append(" · ".join(short.get(sh, sh) for sh in shards) + "\n", style="dim")
+                tags = [tag(x) for x in (r.get("primaryRecommendationAttribute"),
+                                         r.get("secondaryRecommendationAttribute")) if x]
                 if tags:
-                    out.append(f"  ({tags})", style="dim")
+                    body.append(", ".join(tags) + "\n", style="italic green")
+                spells = " · ".join([await ctx.static.spell_name(x) for x in r.get("summonerSpellIds") or []])
                 if spells:
-                    out.append(f"  {spells}", style="dim")
-                out.append("\n   " + " · ".join([await ctx.static.perk_name(x) for x in ids[1:4]])
-                           + "  |  " + " · ".join([await ctx.static.perk_name(x) for x in ids[4:6]]) + "\n",
-                           style="")
-            out.append("Apply with `runes rec <#>` (add `spells` to also set its summoner spells).", style="dim")
-            return out
+                    body.append(spells, style="magenta")
+                cards.append(Panel(body, title=f"[bold]{i}[/]  {await ctx.static.perk_name(ids[0]) if ids else ''}",
+                                   title_align="left", subtitle=f"runes rec {i}", subtitle_align="right",
+                                   border_style="yellow", width=30))
+            head = Text(f"Recommended runes - {cname} {POSITION_LABEL.get(role, '')}".rstrip(), style="bold")
+            return Group(head, Columns(cards, padding=(0, 1)),
+                         Text("Apply with `runes rec <#>` (add `spells` to also set its summoner spells).",
+                              style="dim"))
         if not 1 <= choice <= len(recs):
             raise UsageError(f"Pick 1-{len(recs)} (`runes rec` lists them).")
         rec = recs[choice - 1]
