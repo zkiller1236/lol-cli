@@ -245,7 +245,7 @@ async def champ_positions(lcu) -> dict[int, list[str]]:
     return _positions
 
 
-async def lane_pool(ctx, lane: str, s: dict | None = None):
+async def lane_pool(ctx, lane: str, s: dict | None = None, hint: str | None = None):
     """Your champions recommended for *lane* that you can pick right now, best mastery first."""
     from rich.columns import Columns
     from rich.console import Group
@@ -311,9 +311,11 @@ async def lane_pool(ctx, lane: str, s: dict | None = None):
     if s:
         hint = ("Type a name to hover it, the same name again to lock in.  `lane " + word
                 + "` asks a teammate to swap lanes.")
-    else:
-        hint = f"In Swiftplay, `<champion> {word}` puts it in a pick slot (e.g. `lux {word}`)."
-    parts.append(Text(hint, style="dim"))
+    elif hint is None:
+        hint = (f"In champ select, type a name to hover it; in Swiftplay, `<champion> {word}` "
+                "puts it in a pick slot.")
+    if hint:
+        parts.append(Text(hint.replace("{word}", word), style="dim"))
     return Group(*parts)
 
 

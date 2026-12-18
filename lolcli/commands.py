@@ -779,20 +779,50 @@ async def cmd_honor(ctx: Ctx, args):
 
 
 @command("champs", "champs [lane]",
-         "Your champions for a lane (default: your assigned lane), most played first - or just type the lane while picking",
-         group="Champ select", aliases=("pool",))
+         "Champions you can pick for a lane - no lane: the lane(s) you chose (champ select / lobby roles / Swiftplay picks)",
+         group="Champ select", aliases=("pool", "mychamps", "canplay", "lanechamps"))
 async def cmd_champs(ctx: Ctx, args):
     from . import smart
     s = await cs.session(ctx.lcu)
     if args:
         lane = POSITIONS.get(args[0].lower())
-        if not lane:
+        if not lane or lane in ("FILL", "UNSELECTED"):
             raise UsageError("Which lane? top, jungle, mid, bot or support.")
+        return await smart.lane_pool(ctx, lane, s)
+
+    lanes: list[str] = []
+    where = ""
+    hint = None
+    if s:
+        lane = ((cs.my_player(s) or {}).get("assignedPosition") or "").upper()
+        if lane:
+            lanes, where = [lane], "your assigned lane"
     else:
-        lane = ((cs.my_player(s) or {}).get("assignedPosition") or "").upper() if s else ""
-        if not lane:
-            raise UsageError("Which lane? e.g. `champs mid`" + (" (this mode doesn't assign lanes)." if s else "."))
-    return await smart.lane_pool(ctx, lane, s)
+        lob = await lobby.get(ctx.lcu)
+        if lob:
+            me = lob.get("localMember") or {}
+            gc = lob.get("gameConfig") or {}
+            if gc.get("showQuickPlaySlotSelection"):
+                lanes = [(sl.get("positionPreference") or "").upper() for sl in me.get("playerSlots") or []]
+                where = "your Swiftplay picks"
+                hint = "`<champion> {word}` puts it in a pick slot (e.g. `lux {word}`)."
+            elif gc.get("showPositionSelector"):
+                lanes = [(me.get("firstPositionPreference") or "").upper(),
+                         (me.get("secondPositionPreference") or "").upper()]
+                where = "your roles"
+                hint = "You pick in champ select (type the name there). Change lanes with `mid top` etc."
+    lanes = list(dict.fromkeys(l for l in lanes if l and l not in ("FILL", "UNSELECTED", "NONE")))
+    if not lanes:
+        raise UsageError("No lane chosen yet - `champs mid` (or set roles first: `mid top`).")
+    parts = []
+    for lane in lanes:
+        try:
+            parts.append(await smart.lane_pool(ctx, lane, s, hint))
+        except UsageError as e:
+            parts.append(Text(str(e), style="yellow"))
+        parts.append(Text(""))
+    head = Text(f"Lanes from {where}: " + ", ".join(POSITION_LABEL.get(l, l.title()) for l in lanes), style="dim")
+    return Group(head, *parts[:-1])
 
 
 @command("ready", "ready [on|off]",
@@ -833,7 +863,7 @@ async def cmd_prio(ctx: Ctx, args):
     if not prio:
         raise UsageError("This lobby has no priority role right now (every role queues the same).")
     names = " · ".join(POSITION_LABEL.get(p, p.title()) for p in prio)
-    pool = await smart.lane_pool(ctx, prio[0], None)
+    pool = await smart.lane_pool(ctx, prio[0], None, "`<champion> {word}` puts it in a pick slot (e.g. `lux {word}`).")
     return Group(Text(f"Priority role: {names} - play one of these for a faster queue.", style="bold yellow"),
                  pool)
 
