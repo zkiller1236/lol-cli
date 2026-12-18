@@ -702,6 +702,41 @@ async def cmd_champs(ctx: Ctx, args):
     return await smart.lane_pool(ctx, lane, s)
 
 
+@command("ready", "ready [on|off]",
+         "Party member: ready up (again or `off` to unready). Leader: starts the queue. F5 in the TUI",
+         group="Lobby & queue", aliases=("r", "rdy"))
+async def cmd_ready(ctx: Ctx, args, _unready: bool = False):
+    lob = await _lobby(ctx)
+    me = lob.get("localMember") or {}
+    if (await _search(ctx)).get("searchState") == "Searching":
+        raise UsageError("You're already in queue.")
+    if me.get("isLeader"):
+        if len([m for m in lob.get("members", []) if not m.get("isBot")]) > 1:
+            waiting = [m for m in lob.get("members", [])
+                       if not m.get("isLeader") and not m.get("isBot") and m.get("ready") is False]
+            if waiting:
+                names = await lobby.member_names(ctx.lcu, lob)
+                who = ", ".join(names.get(m.get("puuid"), "a member") for m in waiting)
+                raise UsageError(f"Waiting for {who} to ready up.")
+        return await cmd_queue(ctx, ["start"])
+    word = (args[0].lower() if args else "")
+    if word in ("off", "no", "0", "false", "unready") or _unready:
+        want = False
+    elif word in ("on", "yes", "1", "true"):
+        want = True
+    else:
+        want = not me.get("ready")          # toggle, like the client's button
+    if bool(me.get("ready")) == want:
+        return "You're already ready." if want else "You're not ready."
+    await lobby.set_ready(ctx.lcu, want)
+    return "Ready - waiting for the leader to start." if want else "Not ready."
+
+
+@command("unready", "unready", "Party member: take back your ready", group="Lobby & queue")
+async def cmd_unready(ctx: Ctx, args):
+    return await cmd_ready(ctx, ["off"])
+
+
 @command("prio", "prio", "Priority (in-demand) roles in this lobby, and your champions for them",
          group="Lobby & queue", aliases=("priority", "priorityrole"))
 async def cmd_prio(ctx: Ctx, args):

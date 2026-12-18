@@ -60,6 +60,9 @@ found match it declines the match (that one can give a queue penalty), in champ
 select it declines swap requests. Commands check the client's state first and
 explain instead of sending requests that would fail.
 
+In a party, members press F5 or type `ready` (again or `unready` to take it
+back); the leader's F5 / `ready` starts the queue. Lobby cards show who's ready.
+
 Swiftplay shows the PRIORITY ROLE (the role the queue is short on, faster
 queue) and stars your picks that use it; `prio` lists your champions for it.
 

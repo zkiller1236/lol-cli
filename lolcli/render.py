@@ -110,6 +110,9 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
                 sc = SHORT_LANE.get(m.get("secondPositionPreference", ""), "-")
                 body.append(f"\n{f} / {sc}", style="cyan")
             is_me = m in mine
+            if not m.get("isLeader") and "ready" in m and len(members) > 1:
+                body.append("\n✔ ready" if m.get("ready") else "\nnot ready",
+                            style="bold green" if m.get("ready") else "yellow")
             cards.append(Panel(body, border_style="green" if is_me else "blue"))
         grid.add_row(*cards)
         parts.append(grid)
@@ -150,8 +153,15 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
         msg = Text("\n".join(f"Can't {verb}: {r}" for r in reasons), style="bold red", justify="center")
         parts.append(Panel(msg, border_style="red"))
     else:
-        btn = Text("START GAME  (`lobby start`)" if gc.get("isCustom") else "FIND MATCH  (F5 / `queue start`)",
-                   style="bold green", justify="center")
+        me_m = lob.get("localMember") or {}
+        if gc.get("isCustom"):
+            label = "START GAME  (`lobby start`)"
+        elif not me_m.get("isLeader"):
+            label = ("READY ✔  - waiting for the leader  (F5 / `ready` to unready)" if me_m.get("ready")
+                     else "READY UP  (F5 / `ready`)")
+        else:
+            label = "FIND MATCH  (F5 / `queue start`)"
+        btn = Text(label, style="bold green", justify="center")
         parts.append(Panel(btn, border_style="green"))
     return Group(*parts)
 

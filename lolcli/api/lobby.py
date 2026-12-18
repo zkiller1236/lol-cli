@@ -320,3 +320,8 @@ async def remove_bot(lcu: LCU, team: str, bot: dict) -> None:
 
 async def switch_team(lcu: LCU, team: str) -> None:
     await lcu.post(f"/lol-lobby/v2/lobby/team/{team}")
+
+
+async def set_ready(lcu: LCU, ready: bool) -> None:
+    """Party member ready toggle (what the client's Ready button does)."""
+    await lcu.put("/lol-lobby/v1/parties/ready", 1 if ready else 0)

@@ -153,7 +153,7 @@ class LolApp(App):
         Binding("f2", "run('accept')", "accept"),
         Binding("f3", "run('decline')", "decline"),
         Binding("f4", "copy_last", "copy output"),
-        Binding("f5", "toggle_queue", "find/cancel"),
+        Binding("f5", "toggle_queue", "find/ready/cancel"),
         Binding("f6", "run('lock')", "lock in"),
         Binding("f7", "run('cs')", "champ select"),
         Binding("f8", "run('friends')", "friends"),
@@ -546,8 +546,15 @@ class LolApp(App):
         self._dirty = True
 
     async def action_toggle_queue(self) -> None:
+        """F5: leave the queue if searching; party members ready/unready; the leader queues."""
         searching = (self.search or {}).get("searchState") == "Searching"
-        await self._execute("queue stop" if searching else "queue start")
+        me = (self.lobby or {}).get("localMember") or {}
+        if searching:
+            await self._execute("queue stop")
+        elif self.lobby and not me.get("isLeader"):
+            await self._execute("ready")
+        else:
+            await self._execute("queue start")
 
     async def action_toggle_ux(self) -> None:
         await self._execute("ux show" if self.ux_hidden else "ux hide")
