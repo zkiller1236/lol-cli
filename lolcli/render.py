@@ -30,23 +30,43 @@ def _member_name(m: dict) -> str:
     return name
 
 
+_queue_names: dict[int, str] = {}
+
+
+async def queue_name_of(st: Static | None, qid) -> str:
+    """Human queue name (Swiftplay, Draft Pick, ...) for an id, cached."""
+    if not st or not qid:
+        return ""
+    if qid not in _queue_names:
+        from .api.lobby import label
+        try:
+            q = await st.lcu.get(f"/lol-game-queues/v1/queues/{qid}", allow_404=True) or {}
+            _queue_names[qid] = label(q) if q.get("id") else ""
+        except Exception:
+            return ""
+    return _queue_names[qid]
+
+
 async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
-                names: dict[str, str] | None = None):
+                names: dict[str, str] | None = None, searching: bool = False):
     from .api.lobby import explain_restrictions
 
     gc = lob.get("gameConfig", {})
+    queue_name = queue_name or await queue_name_of(st, gc.get("queueId"))
     me_id = (lob.get("localMember") or {}).get("summonerId")
     title = gc.get("customLobbyName") if gc.get("isCustom") else ""
     title = f"{title} - {queue_name}" if title else (queue_name or f"queue {gc.get('queueId')}")
     parts = []
 
-    async def who(m: dict) -> Text:
+    async def who(m: dict, short: bool = False) -> Text:
         if m.get("isBot"):
             champ = await st.champ_name(m.get("botChampionId")) if st else f"#{m.get('botChampionId')}"
             diff = (m.get("botDifficulty") or "").upper().removeprefix("RS").lower()
             lane = POSITION_LABEL.get(m.get("botPosition") or "", "")
             return Text(f"Bot {champ} ({diff}{', ' + lane if lane and lane != '-' else ''})", style="cyan")
         label = (names or {}).get(m.get("puuid")) or _member_name(m)
+        if short:
+            label = label.split("#")[0]
         if label == "?" and m.get("puuid") == (lob.get("localMember") or {}).get("puuid"):
             label = "you"
         t = Text(label, style="bold green" if m.get("puuid") == (lob.get("localMember") or {}).get("puuid")
@@ -104,15 +124,14 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
                 cards.append(empty("+\ninvite"))
                 continue
             body = Text(justify="center")
-            body.append_text(await who(m))
+            body.append_text(await who(m, short=True))
             if gc.get("showPositionSelector"):
                 f = SHORT_LANE.get(m.get("firstPositionPreference", ""), "-")
                 sc = SHORT_LANE.get(m.get("secondPositionPreference", ""), "-")
                 body.append(f"\n{f} / {sc}", style="cyan")
             is_me = m in mine
-            if not m.get("isLeader") and "ready" in m and len(members) > 1:
-                body.append("\n✔ ready" if m.get("ready") else "\nnot ready",
-                            style="bold green" if m.get("ready") else "yellow")
+            if m.get("ready") and not m.get("isLeader") and not searching:
+                body.append("\n✔ ready", style="bold green")
             cards.append(Panel(body, border_style="green" if is_me else "blue"))
         grid.add_row(*cards)
         parts.append(grid)
@@ -147,8 +166,10 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
     if pending:
         parts.append(Text("Invited: " + ", ".join(i.get("toSummonerName") or str(i.get("toSummonerId"))
                                                   for i in pending), style="dim"))
-    reasons = explain_restrictions(lob, names)
-    if reasons:
+    reasons = [] if searching else explain_restrictions(lob, names)
+    if searching:
+        pass   # the IN QUEUE bar above already says how to leave
+    elif reasons:
         verb = "start" if gc.get("isCustom") else "queue"
         msg = Text("\n".join(f"Can't {verb}: {r}" for r in reasons), style="bold red", justify="center")
         parts.append(Panel(msg, border_style="red"))

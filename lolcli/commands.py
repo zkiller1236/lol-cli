@@ -318,7 +318,8 @@ async def cmd_lobby(ctx: Ctx, args):
             qname = lobby.label(q)
         except ValueError:
             pass
-        return await render.lobby(lob, qname, ctx.static, await lobby.member_names(ctx.lcu, lob))
+        return await render.lobby(lob, qname, ctx.static, await lobby.member_names(ctx.lcu, lob),
+                                  searching=(await _search(ctx)).get("searchState") == "Searching")
     sub = args[0].lower()
     if sub == "leave":
         await _lobby(ctx)
@@ -711,13 +712,7 @@ async def cmd_ready(ctx: Ctx, args, _unready: bool = False):
     if (await _search(ctx)).get("searchState") == "Searching":
         raise UsageError("You're already in queue.")
     if me.get("isLeader"):
-        if len([m for m in lob.get("members", []) if not m.get("isBot")]) > 1:
-            waiting = [m for m in lob.get("members", [])
-                       if not m.get("isLeader") and not m.get("isBot") and m.get("ready") is False]
-            if waiting:
-                names = await lobby.member_names(ctx.lcu, lob)
-                who = ", ".join(names.get(m.get("puuid"), "a member") for m in waiting)
-                raise UsageError(f"Waiting for {who} to ready up.")
+        # ready is a courtesy signal - the client lets the leader queue regardless
         return await cmd_queue(ctx, ["start"])
     word = (args[0].lower() if args else "")
     if word in ("off", "no", "0", "false", "unready") or _unready:

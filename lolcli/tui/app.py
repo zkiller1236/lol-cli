@@ -435,7 +435,8 @@ class LolApp(App):
             elif self.phase in ("Matchmaking", "ReadyCheck") and self.search:
                 parts.append(render.search(self.search))
                 if self.lobby:
-                    parts.append(await render.lobby(self.lobby, "", self.gd, await lobby.member_names(self.lcu, self.lobby)))
+                    parts.append(await render.lobby(self.lobby, "", self.gd, await lobby.member_names(self.lcu, self.lobby),
+                                                    searching=(self.search or {}).get("searchState") == "Searching"))
             elif self.phase in ("InProgress", "GameStart", "Reconnect"):
                 parts.append(Text("In game. GLHF.", style="bold green"))
                 if self.phase == "Reconnect":
