@@ -216,6 +216,7 @@ class LolApp(App):
         self.run_worker(self.events.run(), group="events", exit_on_error=False)
         self.set_interval(0.5, self._tick)
         self.set_interval(15, self._slow_refresh)
+        self.set_interval(3, self._retry_missing)
         self.log_line(Text("Type `help` for commands. F2 accepts a match - "
                                                    "nothing is ever accepted for you.", style="dim"))
         self.query_one("#cmd", Input).focus()
@@ -296,20 +297,39 @@ class LolApp(App):
         self._dirty = True
 
     async def _full_refresh(self) -> None:
-        try:
-            self.me = await gameflow.me(self.lcu)
-            self.phase = await gameflow.phase(self.lcu)
-            self.lobby = await lobby.get(self.lcu)
-            self.search = await lobby.search_state(self.lcu)
-            from ..api import champselect as cs
-            self.session = await cs.session(self.lcu)
-            await self._slow_refresh()
-            champs = await self.gd.base_champions()
-            self.word_pool = sorted({c["name"].replace(" ", "").replace("'", "").replace(".", "")
-                                     for c in champs.values()})
-        except (ClientNotRunning, LCUError):
-            pass
+        """Load everything; each piece on its own so one failure (e.g. the client still
+        logging in right after connecting) doesn't leave the rest blank."""
+        from ..api import champselect as cs
+
+        async def load(attr, coro_fn):
+            try:
+                setattr(self, attr, await coro_fn())
+                return True
+            except (ClientNotRunning, LCUError):
+                return False
+            except Exception as e:   # never let a refresh kill the TUI
+                self.log_line(Text(f"refresh {attr}: {e}", style="dim red"))
+                return False
+
+        await load("me", lambda: gameflow.me(self.lcu))
+        await load("phase", lambda: gameflow.phase(self.lcu))
+        await load("lobby", lambda: lobby.get(self.lcu))
+        await load("search", lambda: lobby.search_state(self.lcu))
+        await load("session", lambda: cs.session(self.lcu))
+        if not self.word_pool:
+            try:
+                champs = await self.gd.base_champions()
+                self.word_pool = sorted({c["name"].replace(" ", "").replace("'", "").replace(".", "")
+                                         for c in champs.values()})
+            except (ClientNotRunning, LCUError):
+                pass
+        await self._slow_refresh()
         self._dirty = True
+
+    async def _retry_missing(self) -> None:
+        """Every few seconds: if the profile or phase never loaded, try again."""
+        if self.connected and (not self.me or self.phase in ("?", None, "")):
+            await self._full_refresh()
 
     async def _slow_refresh(self) -> None:
         if not self.connected:
