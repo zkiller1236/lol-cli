@@ -157,7 +157,7 @@ class LolApp(App):
         Binding("f6", "run('lock')", "lock in"),
         Binding("f7", "run('cs')", "champ select"),
         Binding("f8", "run('friends')", "friends"),
-        Binding("f9", "toggle_ux", "client window"),
+        Binding("f9", "hide_ux", "close client window"),
         Binding("f10", "cycle_panes", "panes"),
         Binding("f12", "toggle_stacked", "side/stack"),
         Binding("alt+left", "nudge(-1)", show=False, priority=True),
@@ -212,6 +212,7 @@ class LolApp(App):
         self.events.on("/lol-champ-select/v1/session", self._ev_cs)
         self.events.on("/lol-lobby/v2/received-invitations", self._ev_invites)
         self.events.on("/lol-inventory/v1/wallet", self._ev_wallet)
+        self.events.on("/riotclient/ux-state/request", self._ev_ux_request)
         self.events.on_status = self._ev_status
         self.run_worker(self.events.run(), group="events", exit_on_error=False)
         self.set_interval(0.5, self._tick)
@@ -311,6 +312,14 @@ class LolApp(App):
                 self.log_line(Text(f"refresh {attr}: {e}", style="dim red"))
                 return False
 
+        if not getattr(self, "_ux_checked", False):
+            # window already closed when we start -> keep it closed (F9 not needed again)
+            try:
+                if await self.lcu.get("/riotclient/ux-state", allow_404=True) == "Quit":
+                    self.ux_hidden = True
+                self._ux_checked = True
+            except (ClientNotRunning, LCUError):
+                pass
         await load("me", lambda: gameflow.me(self.lcu))
         await load("phase", lambda: gameflow.phase(self.lcu))
         await load("lobby", lambda: lobby.get(self.lcu))
@@ -327,9 +336,33 @@ class LolApp(App):
         self._dirty = True
 
     async def _retry_missing(self) -> None:
-        """Every few seconds: if the profile or phase never loaded, try again."""
+        """Every few seconds: if the profile or phase never loaded, try again; keep the
+        client window closed if you closed it."""
         if self.connected and (not self.me or self.phase in ("?", None, "")):
             await self._full_refresh()
+        await self._keep_ux_closed()
+
+    async def _keep_ux_closed(self, why: str = "") -> None:
+        """The client reopens its window by itself (ready check, champ select, ...).
+        After F9 / `ux hide` we close it again until `ux show`."""
+        if not (self.connected and self.ux_hidden):
+            return
+        try:
+            state = await self.lcu.get("/riotclient/ux-state", allow_404=True)
+            if state in (None, "Quit"):
+                return
+            await gameflow.hide_ux(self.lcu)
+            self.log_line(Text(f"The client reopened its window{why} - closed it again "
+                               "(`ux show` to keep it open).", style="dim"))
+        except (ClientNotRunning, LCUError):
+            pass
+
+    async def _ev_ux_request(self, _t, _u, data) -> None:
+        if self.ux_hidden:
+            import asyncio
+            await asyncio.sleep(1.5)   # let it finish starting, then close it
+            phase = render.phase_text(self.phase).lower()
+            await self._keep_ux_closed(f" ({phase})" if self.phase not in ("?", None) else "")
 
     async def _slow_refresh(self) -> None:
         if not self.connected:
@@ -539,7 +572,7 @@ class LolApp(App):
             if out is not None:
                 self.log_line(out, is_output=True)
             if argv and argv[0] == "ux" and len(argv) > 1:
-                self.ux_hidden = argv[1] in ("hide", "off", "kill")
+                self.ux_hidden = argv[1] in ("hide", "off", "kill", "close")
         except (UsageError, ValueError) as e:
             self.log_line(Text(str(e), style="yellow"))
         except (ClientNotRunning, LCUError) as e:
@@ -557,8 +590,9 @@ class LolApp(App):
         else:
             await self._execute("queue start")
 
-    async def action_toggle_ux(self) -> None:
-        await self._execute("ux show" if self.ux_hidden else "ux hide")
+    async def action_hide_ux(self) -> None:
+        """F9: close the client window and keep it closed (`ux show` brings it back)."""
+        await self._execute("ux hide")
 
 
 def run_tui() -> None:

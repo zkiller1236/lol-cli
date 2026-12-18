@@ -25,7 +25,11 @@ async def game_mode(lcu: LCU) -> str | None:
 
 
 async def map_id(lcu: LCU) -> int:
-    s = await session(lcu)
+    """Map of the lobby / champ select / game you're in. Idle -> Summoner's Rift
+    (the gameflow session keeps the *last* game's map, e.g. ARAM, after it ends)."""
+    s = await session(lcu) or {}
+    if s.get("phase") in (None, "None", "EndOfGame", "PreEndOfGame", "WaitingForStats", "TerminatedInError"):
+        return 11
     return (s.get("gameData", {}).get("queue", {}) or {}).get("mapId") or s.get("map", {}).get("id") or 11
 
 

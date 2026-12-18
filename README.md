@@ -107,6 +107,13 @@ Debug: `lol api GET /lol-gameflow/v1/session`, `python tools/dump_endpoints.py p
 - Loot / Orange Essence crafting, full chat client
 - Linux (Wine) client discovery
 
+## Headless
+
+`ux hide` (F9 in the TUI) closes the client window; the client keeps running.
+The client reopens its window by itself at the ready check and in champ select;
+the TUI closes it again until you type `ux show`. If the window is already
+closed when the TUI starts, it stays closed.
+
 ## Use at your own risk
 
 lol-cli only does what you tell it to: no auto-accept, no auto-queue, no hidden

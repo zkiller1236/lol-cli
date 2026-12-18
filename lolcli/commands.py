@@ -254,14 +254,25 @@ async def cmd_launch(ctx: Ctx, args):
     return f"Started {exe}. Once you're logged in, run `lol ux hide` to drop the client window."
 
 
-@command("ux", "ux hide|show", "Kill/relaunch the client window; the backend keeps running (headless)")
+@command("ux", "ux hide|show", "Close the client window (it keeps running; the TUI keeps it closed - F9) or bring it back")
 async def cmd_ux(ctx: Ctx, args):
     need(args, 1, "ux hide|show")
-    if args[0] in ("hide", "off", "kill"):
+    state = await ctx.lcu.get("/riotclient/ux-state", allow_404=True)
+    if args[0] in ("hide", "off", "kill", "close"):
+        keep = (" The TUI keeps it closed when the client tries to reopen it (ready check, "
+                "champ select...)." if ctx.in_tui else
+                " Note: the client reopens it by itself at the ready check / champ select - "
+                "the TUI (`lol tui`, F9) keeps it closed.")
+        if state == "Quit":
+            return "The client window is already closed." + (keep if ctx.in_tui else "")
         await gameflow.hide_ux(ctx.lcu)
-        return "Client UI closed. The backend keeps running; `lol ux show` brings it back."
+        return "Client window closed - the client keeps running in the background." + keep \
+            + "  `ux show` brings it back."
+    if state not in (None, "Quit"):
+        await ctx.lcu.post("/riotclient/ux-show")
+        return "Client window brought to the front."
     await gameflow.show_ux(ctx.lcu)
-    return "Client UI relaunched."
+    return "Client window reopened."
 
 
 @command("api", "api METHOD /path [json]", "Raw LCU request (debugging)", group="Debug")
@@ -1051,7 +1062,8 @@ async def cmd_runes(ctx: Ctx, args):
             from rich.columns import Columns
 
             def tag(x: str) -> str:   # kBurstDamage -> burst damage
-                return re.sub(r"(?<!^)(?=[A-Z])", " ", x.removeprefix("k")).lower()
+                t = re.sub(r"(?<!^)(?=[A-Z])", " ", x.removeprefix("k")).lower()
+                return {"damage per second": "DPS", "burst damage": "burst", "move speed": "speed"}.get(t, t)
 
             cards = []
             for i, r in enumerate(recs, 1):
