@@ -456,17 +456,42 @@ async def cmd_bot(ctx: Ctx, args):
     raise UsageError("usage: bot add [champion] [difficulty] [team1|team2] | bot remove <champion> | bot list")
 
 
-@command("team", "team 1|2", "Custom games: switch team", group="Lobby & queue")
+def _my_custom_team(lob: dict) -> str | None:
+    gc = lob.get("gameConfig", {})
+    pu = (lob.get("localMember") or {}).get("puuid")
+    for team, key in (("100", "customTeam100"), ("200", "customTeam200")):
+        if any(m.get("puuid") == pu for m in gc.get(key) or []):
+            return team
+    return None
+
+
+@command("team", "team [1|2|spec]", "Custom games: move to team 1 / 2 / spectators (no argument: switch sides)",
+         group="Lobby & queue", aliases=("switch", "side", "swapteam"))
 async def cmd_team(ctx: Ctx, args):
-    need(args, 1, "team 1|2")
     lob = await _lobby(ctx)
-    if not lob.get("gameConfig", {}).get("isCustom"):
+    gc = lob.get("gameConfig", {})
+    if not gc.get("isCustom"):
         raise UsageError("Switching teams only works in custom games.")
-    team = {"1": "100", "2": "200", "blue": "100", "red": "200"}.get(args[0].lower())
-    if not team:
-        raise UsageError("usage: team 1|2")
+    mine = _my_custom_team(lob)
+    if args:
+        team = {"1": "100", "2": "200", "blue": "100", "red": "200", "t1": "100", "t2": "200",
+                "100": "100", "200": "200", "spec": "spectator", "spectate": "spectator",
+                "spectator": "spectator", "spectators": "spectator"}.get(args[-1].lower())
+        if not team:
+            raise UsageError("usage: team 1|2|spec  (or just `team` to switch sides)")
+        if team == "spectator":
+            await lobby.switch_team(ctx.lcu, "spectator")
+            return "Moved to spectators."
+    else:
+        team = "200" if mine == "100" else "100"
+    label = "1" if team == "100" else "2"
+    if team == mine:
+        return f"You're already on team {label}."
+    size = gc.get("maxTeamSize") or 5
+    if len(gc.get(f"customTeam{team}") or []) >= size:
+        raise UsageError(f"Team {label} is full.")
     await lobby.switch_team(ctx.lcu, team)
-    return f"Moved to team {args[0]}."
+    return f"Moved to team {label}."
 
 
 @command("roles", "roles <first> [second]", "Pre-queue position preferences (draft/ranked)",

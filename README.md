@@ -93,6 +93,8 @@ alias                      # list yours + built-ins
 alias rm go
 ```
 
+In a custom lobby: `team 1` / `team 2` / `team spec` (plain `team` switches sides).
+
 Custom games: `custom` (list), `custom draft`, `custom aram --name My Game --password x`,
 `bot add lux easy team2 mid`, `bot remove lux`, `team 2`, `lobby start`.
 

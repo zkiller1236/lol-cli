@@ -92,13 +92,24 @@ async def lobby(lob: dict, queue_name: str = "", st: Static | None = None,
         cols.add_column(ratio=1)
         cols.add_column(ratio=1)
         teams = []
-        for label, color, team in (("TEAM 1", "blue", gc.get("customTeam100") or []),
-                                   ("TEAM 2", "red", gc.get("customTeam200") or [])):
+        my_pu = (lob.get("localMember") or {}).get("puuid")
+        leader = (lob.get("localMember") or {}).get("isLeader")
+        for num, color, team in (("1", "blue", gc.get("customTeam100") or []),
+                                 ("2", "red", gc.get("customTeam200") or [])):
+            on_it = any(m.get("puuid") == my_pu for m in team)
             t = Table(show_header=False, expand=True, border_style=color, show_lines=True,
-                      title=label, title_style=f"bold {color}")
+                      title=f"TEAM {num}" + ("  (you)" if on_it else ""), title_style=f"bold {color}")
             t.add_column()
             for i in range(size):
-                t.add_row(await who(team[i]) if i < len(team) else Text("empty  (`bot add`, `invite`)", style="dim"))
+                if i < len(team):
+                    t.add_row(await who(team[i]))
+                    continue
+                hint = []
+                if not on_it:
+                    hint.append(f"`team {num}` to move here")
+                if leader:
+                    hint.append("`bot add" + ("" if num == "1" else " team2") + "`")
+                t.add_row(Text("empty" + (f"  ({', '.join(hint)})" if hint else ""), style="dim"))
             teams.append(t)
         cols.add_row(*teams)
         parts.append(cols)

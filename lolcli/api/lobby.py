@@ -319,7 +319,9 @@ async def remove_bot(lcu: LCU, team: str, bot: dict) -> None:
 
 
 async def switch_team(lcu: LCU, team: str) -> None:
-    await lcu.post(f"/lol-lobby/v2/lobby/team/{team}")
+    """team: "100"/"200"/"spectator" -> the client's TEAM1 / TEAM2 / SPECTATOR."""
+    name = {"100": "TEAM1", "200": "TEAM2", "1": "TEAM1", "2": "TEAM2"}.get(str(team), str(team).upper())
+    await lcu.post(f"/lol-lobby/v2/lobby/team/{name}")
 
 
 async def set_ready(lcu: LCU, ready: bool) -> None:
