@@ -298,18 +298,18 @@ async def cmd_close(ctx: Ctx, args):
 @command("ux", "ux hide|show", "Close the client window (it keeps running; the TUI keeps it closed - F9) or bring it back")
 async def cmd_ux(ctx: Ctx, args):
     need(args, 1, "ux hide|show")
-    state = await ctx.lcu.get("/riotclient/ux-state", allow_404=True)
+    running = await gameflow.ux_running(ctx.lcu)
     if args[0] in ("hide", "off", "kill", "close"):
         keep = (" The TUI keeps it closed when the client tries to reopen it (ready check, "
                 "champ select...)." if ctx.in_tui else
                 " Note: the client reopens it by itself at the ready check / champ select - "
                 "the TUI (`lol tui`, F9) keeps it closed.")
-        if state == "Quit":
+        if not running:
             return "The client window is already closed." + (keep if ctx.in_tui else "")
         await gameflow.hide_ux(ctx.lcu)
         return "Client window closed - the client keeps running in the background." + keep \
             + "  `ux show` brings it back."
-    if state not in (None, "Quit"):
+    if running:
         await ctx.lcu.post("/riotclient/ux-show")
         return "Client window brought to the front."
     await gameflow.show_ux(ctx.lcu)
@@ -682,7 +682,7 @@ async def _respond_swaps(ctx: Ctx, accept: bool) -> str | None:
     return f"{'Accepted' if accept else 'Declined'}: " + ", ".join(done)
 
 
-@command("accept", "accept", "Accept the ready check (in champ select: accept swap requests)", group="Lobby & queue", aliases=("a",))
+@command("accept", "accept", "Accept a found match, a party invite, or (in champ select) swap requests", group="Lobby & queue", aliases=("a",))
 async def cmd_accept(ctx: Ctx, args):
     phase = await gameflow.phase(ctx.lcu)
     if phase == "ChampSelect":
@@ -695,7 +695,9 @@ async def cmd_accept(ctx: Ctx, args):
         raise UsageError("You already accepted - waiting for the others.")
     if st.get("searchState") == "Searching":
         raise UsageError("No match found yet - still searching.")
-    raise UsageError("Nothing to accept (not in queue).")
+    if await social.received_invites(ctx.lcu):
+        return await cmd_invites(ctx, ["accept"])
+    raise UsageError("Nothing to accept (no match found, no party invite).")
 
 
 @command("decline", "decline", "Decline a found match; while searching: leave the queue; in champ select: decline swap requests", group="Lobby & queue")
@@ -712,7 +714,9 @@ async def cmd_decline(ctx: Ctx, args):
     if st.get("searchState") == "Searching":
         await lobby.search_stop(ctx.lcu)
         return "Stopped searching."
-    raise UsageError("Nothing to decline (not in queue).")
+    if await social.received_invites(ctx.lcu):
+        return await cmd_invites(ctx, ["decline"])
+    raise UsageError("Nothing to decline (no queue, no party invite).")
 
 
 @command("reconnect", "reconnect", "Reconnect to a running game", group="Lobby & queue")
@@ -1228,6 +1232,9 @@ async def cmd_friends(ctx: Ctx, args):
          aliases=("inv",))
 async def cmd_invite(ctx: Ctx, args):
     need(args, 1, "invite <friend>")
+    if args[0].lower() in ("accept", "decline", "list", "yes", "no"):
+        sub = {"yes": "accept", "no": "decline", "list": None}.get(args[0].lower(), args[0].lower())
+        return await cmd_invites(ctx, ([sub] if sub else []) + list(args[1:]))
     lob = await lobby.get(ctx.lcu)
     if not lob:
         raise UsageError("Make a lobby first (`lobby <queue>`).")
@@ -1251,9 +1258,10 @@ async def cmd_invites(ctx: Ctx, args):
         for c in ("#", "from", "queue"):
             t.add_column(c)
         for i, inv in enumerate(invs, 1):
-            t.add_row(str(i), inv.get("fromSummonerName") or str(inv.get("fromSummonerId")),
-                      str((inv.get("gameConfig") or {}).get("queueId", "")))
-        return t
+            t.add_row(str(i), await social.invite_sender(ctx.lcu, inv),
+                      await render.queue_name_of(ctx.static, (inv.get("gameConfig") or {}).get("queueId"))
+                      or str((inv.get("gameConfig") or {}).get("queueId", "")))
+        return Group(t, Text("`accept` / `decline` (or `invites accept 2`)", style="dim"))
     sub = args[0].lower()
     if sub not in ("accept", "decline"):
         raise UsageError("usage: invites [accept|decline <#>]")
@@ -1263,7 +1271,8 @@ async def cmd_invites(ctx: Ctx, args):
     if not 0 <= n < len(invs):
         raise UsageError(f"Pick 1-{len(invs)}.")
     await social.respond_invite(ctx.lcu, invs[n]["invitationId"], sub == "accept")
-    return f"Invite {sub}ed."
+    who = await social.invite_sender(ctx.lcu, invs[n])
+    return f"Joining {who}'s party." if sub == "accept" else f"Declined {who}'s invite."
 
 
 @command("join", "join <friend>", "Join a friend's open party", group="Social")

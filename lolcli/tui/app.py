@@ -315,7 +315,7 @@ class LolApp(App):
         if not getattr(self, "_ux_checked", False):
             # window already closed when we start -> keep it closed (F9 not needed again)
             try:
-                if await self.lcu.get("/riotclient/ux-state", allow_404=True) == "Quit":
+                if not await gameflow.ux_running(self.lcu):
                     self.ux_hidden = True
                 self._ux_checked = True
             except (ClientNotRunning, LCUError):
@@ -348,8 +348,7 @@ class LolApp(App):
         if not (self.connected and self.ux_hidden):
             return
         try:
-            state = await self.lcu.get("/riotclient/ux-state", allow_404=True)
-            if state in (None, "Quit"):
+            if not await gameflow.ux_running(self.lcu):
                 return
             await gameflow.hide_ux(self.lcu)
             self.log_line(Text(f"The client reopened its window{why} - closed it again "
@@ -414,8 +413,8 @@ class LolApp(App):
         new = [i for i in (data or []) if i.get("state") == "Pending"]
         if len(new) > len(self.invites):
             i = new[-1]
-            self.log_line(Text(f"Party invite from {i.get('fromSummonerName') or i.get('fromSummonerId')}"
-                               " - `invites accept`", style="magenta"))
+            who = await social.invite_sender(self.lcu, i)
+            self.log_line(Text(f"Party invite from {who} - `accept` / `decline`", style="bold magenta"))
             self.bell()
         self.invites = new
         self._dirty = True
@@ -482,8 +481,16 @@ class LolApp(App):
                                                      honor.votes_left(b)))
             elif self.lobby:
                 parts.append(await render.lobby(self.lobby, "", self.gd, await lobby.member_names(self.lcu, self.lobby)))
-                parts.append(Text("F5 find match · type lanes (`mid top`) or picks · `invite <friend>` · `lobby leave`",
-                                  style="dim"))
+                gc = (self.lobby or {}).get("gameConfig") or {}
+                me = (self.lobby or {}).get("localMember") or {}
+                if gc.get("isCustom"):
+                    hint = ("`lobby start` · " if me.get("isLeader") else "") + \
+                        "`team 1` / `team 2` · `invite <friend>` · `leave`"
+                elif not me.get("isLeader"):
+                    hint = "F5 ready · type lanes (`mid top`) or picks · `leave`"
+                else:
+                    hint = "F5 find match · type lanes (`mid top`) or picks · `invite <friend>` · `leave`"
+                parts.append(Text(hint, style="dim"))
                 parts.append(render.friends_table(self.friends))
             else:
                 parts.append(Text("Not in a lobby. `queues`, then `lobby <queue>` (e.g. `lobby draft`).",

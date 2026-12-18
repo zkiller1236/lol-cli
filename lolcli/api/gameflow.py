@@ -47,6 +47,22 @@ async def play_again(lcu: LCU) -> None:
 
 # The client backend keeps running without its Chromium UI; these endpoints
 # kill and relaunch only the UI process ("headless" mode).
+async def ux_running(lcu: LCU) -> bool:
+    """Is the client window (LeagueClientUx.exe) actually running? /riotclient/ux-state can
+    say "Quit" while the window is open (e.g. after the Riot Client relaunches League)."""
+    import asyncio
+    import subprocess
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "tasklist", "/FI", "IMAGENAME eq LeagueClientUx.exe", "/NH",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        out, _ = await proc.communicate()
+        return b"LeagueClientUx.exe" in out
+    except OSError:
+        return await lcu.get("/riotclient/ux-state", allow_404=True) not in (None, "Quit")
+
+
 async def hide_ux(lcu: LCU) -> None:
     await lcu.post("/riotclient/kill-ux")
 

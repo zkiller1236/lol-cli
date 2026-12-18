@@ -108,3 +108,30 @@ async def send_message(lcu: LCU, conversation_id: str, body: str) -> None:
 
 async def messages(lcu: LCU, conversation_id: str) -> list[dict]:
     return await lcu.get(f"/lol-chat/v1/conversations/{conversation_id}/messages") or []
+
+
+_sender_cache: dict[int, str] = {}
+
+
+async def invite_sender(lcu: LCU, inv: dict) -> str:
+    """Name#TAG of who sent a party invite (invites only carry the summoner id now)."""
+    sid = inv.get("fromSummonerId")
+    if inv.get("fromSummonerName"):
+        return inv["fromSummonerName"]
+    if not sid:
+        return "someone"
+    if sid not in _sender_cache:
+        name = ""
+        for f in await friends(lcu):
+            if f.get("summonerId") == sid:
+                name = display_name(f)
+                break
+        if not name:
+            try:
+                s = await lcu.get(f"/lol-summoner/v1/summoners/{sid}", allow_404=True) or {}
+                if s.get("gameName"):
+                    name = f"{s['gameName']}#{s.get('tagLine', '')}".rstrip("#")
+            except Exception:
+                pass
+        _sender_cache[sid] = name or f"summoner {sid}"
+    return _sender_cache[sid]
