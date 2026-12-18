@@ -96,7 +96,7 @@ async def handle(ctx, argv: list[str]):
                 raise UsageError(f"Pick 1-{len(ids)}.")
             if kind == "bench":
                 await cs.bench_swap(ctx.lcu, ids[i])
-                return f"Took {await ctx.static.champ_name(ids[i])} from the bench."
+                return f"Took {await ctx.static.champ_name(ids[i])} from the available champions."
             return await _pick_or_ban(ctx, "pick", str(ids[i]), lock=False, lock_if_same=True)
 
     try:
@@ -117,10 +117,17 @@ async def handle(ctx, argv: list[str]):
         s = await cs.session(ctx.lcu) or {}
         if len(champs) == 1 and not lanes:
             cid = champs[0]
-            bench = {b.get("championId") for b in s.get("benchChampions") or []}
-            if s.get("benchEnabled") and cid in bench:
+            bench = cs.bench_ids(s)
+            if cid in bench:
                 await cs.bench_swap(ctx.lcu, cid)
-                return f"Took {await ctx.static.champ_name(cid)} from the bench."
+                return f"Took {await ctx.static.champ_name(cid)} from the available champions."
+            if cs.has_bench(s) and not cs.my_action(s, "pick", in_progress_only=True):
+                mine = (cs.my_player(s) or {}).get("championId")
+                if cid == mine:
+                    return f"You already have {await ctx.static.champ_name(cid)}."
+                names = ", ".join([f"{i}. {await ctx.static.champ_name(c)}" for i, c in enumerate(bench, 1)])
+                raise UsageError(f"{await ctx.static.champ_name(cid)} isn't available. "
+                                 + (f"Available: {names}" if names else "No available champions right now."))
             # PLANNING is for declaring your pick; bans only open in BAN_PICK
             banning = cs.my_action(s, "ban", in_progress_only=True) and cs.phase(s) != "PLANNING"
             kind_, offered = await cs.options(ctx.lcu, s)

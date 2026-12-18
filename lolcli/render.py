@@ -260,9 +260,10 @@ async def _guide(s: dict, st: Static, me: int, ph: str, in_prog: list[dict], my_
         t.append("YOUR PICK: ", style="bold black on yellow")
         t.append("choose one of your champion options below - type its number or name, "
                  "the same again to lock in.")
-    elif s.get("benchEnabled") and not my_turn:
+    elif cs.has_bench(s) and not my_turn:
         t.append("ARAM: ", style="bold cyan")
-        t.append("keep your champion, swap with one from the bench (number or name), or `reroll`.")
+        t.append("keep your champion, or take one of the available champions below "
+                 "(type its number or name)" + (", or `reroll`." if s.get("allowRerolling") else "."))
     elif my_turn and my_turn[0].get("type") == "pick":
         t.append("YOUR PICK: ", style="bold black on yellow")
         t.append("type a champion to hover it, the same name again to lock in"
@@ -289,7 +290,7 @@ async def _guide(s: dict, st: Static, me: int, ph: str, in_prog: list[dict], my_
         t.append("; ".join(bits) + ".")
         if not locked:
             t.append("  You can already type a champion to show your pick.", style="dim")
-    if locked and ph != "FINALIZATION" and not s.get("benchEnabled"):
+    if locked and ph != "FINALIZATION" and not cs.has_bench(s):
         champ = await st.champ_name(mine.get("championId") or (my_pick or {}).get("championId"))
         t.append(f"\nYou're locked in as {champ}. ", style="green")
         t.append("Meanwhile: `runes rec`, `spells ...`, `skin list`.", style="dim")
@@ -309,6 +310,7 @@ async def champ_options(s: dict, st: Static, me: int):
     positions = await smart.champ_positions(st.lcu)
     mastery = await smart.mastery(st.lcu)
     taken = cs.locked_ids(s, exclude_cell=me)
+    prio = {b.get("championId") for b in s.get("benchChampions") or [] if b.get("isPriority")}
 
     t = Table(box=None, show_header=False, padding=(0, 2), pad_edge=False)
     for _ in range(5):
@@ -321,6 +323,8 @@ async def champ_options(s: dict, st: Static, me: int):
             note = Text("locked in" if locked else "hovering", style="bold green" if locked else "yellow")
         elif cid in taken:
             note = Text("taken", style="dim")
+        elif cid in prio:
+            note = Text("priority", style="yellow")
         t.add_row(Text(str(i), style="bold cyan"), Text(await st.champ_name(cid), style="bold"),
                   Text(lanes, style="dim"), Text(f"M{lvl}" if lvl else "", style="cyan"), note)
 
@@ -335,8 +339,9 @@ async def champ_options(s: dict, st: Static, me: int):
     head.append(await st.champ_name(current) if current else "-", style="bold green")
     head.append(f"   rerolls left: {rerolls}" + (" (`reroll`)" if rerolls else ""), style="")
     if not ids:
-        return Group(head, Text("Bench is empty.", style="dim"))
-    return Group(head, Text("Bench - type a number or name to swap:", style="bold magenta"), t)
+        return Group(head, Text("No available champions right now.", style="dim"))
+    return Group(head, Text("Available champions - type a number or name to take one:",
+                            style="bold magenta"), t)
 
 
 class Adaptive:

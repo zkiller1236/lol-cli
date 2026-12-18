@@ -974,19 +974,27 @@ async def cmd_lane(ctx: Ctx, args):
     return await _swap_cmd(ctx, args, "position-swaps", "positionSwaps", "Lane swap")
 
 
-@command("bench", "bench [<champion>]", "ARAM: show bench or grab a champion from it",
-         group="Champ select")
+@command("bench", "bench [<# | champion>]", "ARAM: show the available champions or take one (or just type its number/name)",
+         group="Champ select", aliases=("available", "avail", "av"))
 async def cmd_bench(ctx: Ctx, args):
     s = await _session(ctx)
-    if not s.get("benchEnabled"):
-        raise UsageError("This mode has no bench.")
-    bench = [b["championId"] for b in s.get("benchChampions", [])]
+    if not cs.has_bench(s):
+        raise UsageError("This mode has no available champions to swap with.")
+    bench = cs.bench_ids(s)
     if not args:
-        names = [await ctx.static.champ_name(c) for c in bench]
-        return "Bench: " + (", ".join(names) or "empty")
-    champ = await ctx.static.champ_id(" ".join(args), set(bench))
+        return await render.champ_options(s, ctx.static, cs.my_cell(s))
+    q = " ".join(args)
+    if q.isdigit() and int(q) <= 10:
+        if not 1 <= int(q) <= len(bench):
+            raise UsageError(f"Pick 1-{len(bench)}." if bench else "No available champions right now.")
+        champ = bench[int(q) - 1]
+    else:
+        champ = await ctx.static.champ_id(q)
+        if champ not in bench:
+            names = ", ".join([await ctx.static.champ_name(c) for c in bench]) or "none"
+            raise UsageError(f"{await ctx.static.champ_name(champ)} isn't available. Available: {names}.")
     await cs.bench_swap(ctx.lcu, champ)
-    return f"Took {await ctx.static.champ_name(champ)} from the bench."
+    return f"Took {await ctx.static.champ_name(champ)} from the available champions."
 
 
 @command("reroll", "reroll", "ARAM: reroll your champion", group="Champ select")

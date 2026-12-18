@@ -173,6 +173,15 @@ async def options(lcu: LCU, s: dict) -> tuple[str | None, list[int]]:
         ids = await subset(lcu)
         if ids:
             return "choice", ids
-    if s.get("benchEnabled"):
-        return "bench", [b.get("championId") for b in s.get("benchChampions") or [] if b.get("championId")]
+    if has_bench(s):
+        return "bench", bench_ids(s)
     return None, []
+
+
+def bench_ids(s: dict) -> list[int]:
+    """ARAM 'Available champions' (the bench), in client order."""
+    return [b.get("championId") for b in s.get("benchChampions") or [] if (b.get("championId") or 0) > 0]
+
+
+def has_bench(s: dict) -> bool:
+    return bool(s.get("benchEnabled") or bench_ids(s))
