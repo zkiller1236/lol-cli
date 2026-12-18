@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 from rich.console import Group
+from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from . import aliases as user_aliases
 from . import render
 from .api import champselect as cs
-from .api import gameflow, honor, lobby, perks, social, store
+from .api import gameflow, honor, lobby, market, perks, social, store
 from .data.static import POSITION_LABEL, POSITIONS, Static, position
 from .lcu import LCU, LCUError
 
@@ -1220,6 +1221,107 @@ async def cmd_msg(ctx: Ctx, args):
 
 
 # ----------------------------------------------------------------------- store
+def _left(td) -> str:
+    d, h = td.days, td.seconds // 3600
+    return f"{d}d {h}h" if d else f"{h}h {td.seconds % 3600 // 60}m"
+
+
+async def _market_pick(ctx: Ctx, offs: list[dict], q: str) -> dict:
+    if q.isdigit():
+        i = int(q) - 1
+        if not 0 <= i < len(offs):
+            raise UsageError(f"Pick 1-{len(offs)} (`market` shows them).")
+        return offs[i]
+    ql = q.lower()
+    hits = [o for o in offs if o.get("revealed") and ql in (o.get("skinName") or "").lower()]
+    if len(hits) == 1:
+        return hits[0]
+    raise UsageError(f"No revealed offer matches '{q}'." if not hits else
+                     "That matches several: " + ", ".join(o["skinName"] for o in hits))
+
+
+@command("market", "market [reveal <#|all> | buy <#|name> --yes]",
+         "Night Market / Your Shop: your personal discounted skins (reveal them, buy with RP)",
+         group="Store", aliases=("nightmarket", "nm", "yourshop", "ys"))
+async def cmd_market(ctx: Ctx, args):
+    st = await market.status(ctx.lcu)
+    if not st:
+        raise UsageError("Your Shop / Night Market isn't running right now.")
+    offs = await market.offers(ctx.lcu)
+    if not offs:
+        raise UsageError("Your Shop is open but has no offers for you (yet).")
+    sub = args[0].lower() if args else ""
+    if sub == "reveal":
+        need(args, 2, "market reveal <#|all>")
+        targets = [o for o in offs if not o.get("revealed")] if args[1].lower() == "all" \
+            else [await _market_pick(ctx, offs, args[1])]
+        if not targets:
+            return "Everything is already revealed."
+        out = []
+        for o in targets:
+            if o.get("revealed"):
+                out.append(f"#{offs.index(o) + 1} was already revealed: {o.get('skinName')}")
+                continue
+            await market.reveal(ctx.lcu, o["id"])
+            out.append(f"#{offs.index(o) + 1}: {o.get('skinName')}  {o.get('originalPrice')} -> "
+                       f"{o.get('discountPrice')} RP")
+        return "\n".join(out)
+    if sub == "buy":
+        need(args, 2, "market buy <#|name> --yes")
+        rest = list(args[1:])
+        yes = take_flag(rest, "--yes", "-y")
+        o = await _market_pick(ctx, offs, " ".join(rest))
+        if not o.get("revealed"):
+            raise UsageError(f"Reveal it first: `market reveal {offs.index(o) + 1}`.")
+        if o.get("owned"):
+            raise UsageError(f"You already own {o.get('skinName')}.")
+        price = o.get("discountPrice") or 0
+        rp = (await store.wallet(ctx.lcu)).get("rp") or 0
+        if rp < price:
+            raise UsageError(f"{o.get('skinName')} costs {price} RP - you have {rp} RP.")
+        if not yes:
+            return (f"{o.get('skinName')} for {price} RP (was {o.get('originalPrice')}). "
+                    f"You have {rp} RP. Add --yes to buy.")
+        await market.purchase(ctx.lcu, o["id"])
+        return f"Bought {o.get('skinName')} for {price} RP."
+
+    owned = await store.champions_owned(ctx.lcu)
+    rp = (await store.wallet(ctx.lcu)).get("rp")
+    grid = Table.grid(expand=True, padding=(0, 1))
+    for _ in range(3):
+        grid.add_column(ratio=1)
+    cards = []
+    for i, o in enumerate(offs, 1):
+        body = Text(justify="center")
+        if not o.get("revealed"):
+            body.append("?\n", style="bold magenta")
+            body.append(f"`market reveal {i}`", style="dim")
+            border = "magenta"
+        else:
+            body.append((o.get("skinName") or "?") + "\n", style="bold")
+            orig, disc = o.get("originalPrice") or 0, o.get("discountPrice") or 0
+            pct = round(100 * (1 - disc / orig)) if orig else 0
+            body.append(f"{orig}", style="dim strike")
+            body.append(f" {disc} RP", style="bold yellow")
+            body.append(f"  -{pct}%", style="bold green")
+            if o.get("owned"):
+                body.append("\nowned", style="green")
+            elif not ((owned.get(o.get("championId")) or {}).get("ownership") or {}).get("owned"):
+                body.append(f"\nneeds {await ctx.static.champ_name(o.get('championId'))}", style="red")
+            border = "green" if o.get("owned") else "yellow"
+        cards.append(Panel(body, title=f"#{i}", border_style=border))
+    rows = [cards[i:i + 3] for i in range(0, len(cards), 3)]
+    for r in rows:
+        grid.add_row(*(r + [Text("")] * (3 - len(r))))
+    head = Text(justify="center")
+    head.append("YOUR SHOP", style="bold magenta")
+    head.append(f"   ends in {_left(st['left'])}   ·   you have {rp if rp is not None else '?'} RP", style="dim")
+    hidden = sum(1 for o in offs if not o.get("revealed"))
+    hint = Text((f"`market reveal all` reveals the {hidden} hidden offer(s).  " if hidden else "")
+                + "`market buy <#> --yes` to buy (RP).", style="dim")
+    return Group(head, grid, hint)
+
+
 @command("wallet", "wallet", "Blue Essence and RP balance", group="Store", aliases=("be",))
 async def cmd_wallet(ctx: Ctx, args):
     w = await store.wallet(ctx.lcu)

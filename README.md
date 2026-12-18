@@ -77,6 +77,10 @@ mastery, which one you're hovering): type `2` or the name, then again to lock
 in. ARAM shows your champion, the bench numbered (`1` swaps with the first
 bench slot) and your rerolls.
 
+Night Market (Your Shop) when it's running: `market` (or `nm`) shows your six
+offers as cards, hidden until you `market reveal <#|all>`, with the discount;
+`market buy <#|name> --yes` buys with RP (checks your RP and ownership first).
+
 After a game, `honor` (or `commend`) lists who you can honor; pick by nickname,
 champion, lane or stat: `honor top frag`, `honor jg`, `honor lux`, `honor windboy`,
 `honor enemy mid`, `honor dmg`, `honor kda`, `honor 3`; `honor skip` to pass.
