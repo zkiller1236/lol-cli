@@ -1069,11 +1069,10 @@ async def cmd_runes(ctx: Ctx, args):
                     body.append(" · " + await ctx.static.perk_name(x) + "\n")
                 shards = [await ctx.static.perk_name(x) for x in ids[6:9]]
                 if shards:
-                    body.append("Shards ", style="dim")
-                    short = {"Adaptive Force": "Adaptive", "Health Scaling": "Health+", "Attack Speed": "Att.Speed",
+                    short = {"Adaptive Force": "Adaptive", "Health Scaling": "Health+", "Attack Speed": "AS",
                              "Ability Haste": "Haste", "Move Speed": "Move", "Tenacity and Slow Resist": "Tenacity",
                              "Scaling Health": "Health+", "Scaling Bonus Health": "Health+"}
-                    body.append(" · ".join(short.get(sh, sh) for sh in shards) + "\n", style="dim")
+                    body.append(" ◇ " + "/".join(short.get(sh, sh) for sh in shards) + "\n", style="dim")
                 tags = [tag(x) for x in (r.get("primaryRecommendationAttribute"),
                                          r.get("secondaryRecommendationAttribute")) if x]
                 if tags:
@@ -1083,7 +1082,7 @@ async def cmd_runes(ctx: Ctx, args):
                     body.append(spells, style="magenta")
                 cards.append(Panel(body, title=f"[bold]{i}[/]  {await ctx.static.perk_name(ids[0]) if ids else ''}",
                                    title_align="left", subtitle=f"runes rec {i}", subtitle_align="right",
-                                   border_style="yellow", width=30))
+                                   border_style="yellow", width=32))
             head = Text(f"Recommended runes - {cname} {POSITION_LABEL.get(role, '')}".rstrip(), style="bold")
             return Group(head, Columns(cards, padding=(0, 1)),
                          Text("Apply with `runes rec <#>` (add `spells` to also set its summoner spells).",
