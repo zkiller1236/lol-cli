@@ -778,6 +778,59 @@ async def cmd_honor(ctx: Ctx, args):
     return f"Honored {c.label()}{extra}. {left} vote{'s' if left != 1 else ''} left (`honor skip` to finish)."
 
 
+@command("suggest", "suggest [lane]",
+         "Champ select: guess each enemy's lane and suggest picks for you (comfort + team comp)",
+         group="Champ select", aliases=("who", "recommend", "sug", "predict", "enemies", "counter"))
+async def cmd_suggest(ctx: Ctx, args):
+    from . import draft
+    s = await cs.session(ctx.lcu)
+    if not s:
+        raise UsageError("Only in champ select (`champs <lane>` lists your champions any time).")
+    if not draft.lanes_matter(s):
+        raise UsageError("No lanes in this mode - nothing to predict." +
+                         (" `bench` shows the available champions." if cs.has_bench(s) else ""))
+    lane = None
+    if args:
+        lane = POSITIONS.get(args[0].lower())
+        if lane not in draft.LANES:
+            raise UsageError("Which lane? top, jungle, mid, bot or support.")
+    guesses, picks, info = await draft.context(ctx.lcu, ctx.static, s, lane, limit=8)
+    enemies = draft.enemy_champions(s)
+
+    parts = []
+    t = Table(title="Enemy lanes (guessed)", title_justify="left", show_header=False, box=None, padding=(0, 2))
+    t.add_column(style="bold")
+    t.add_column()
+    t.add_column(style="dim")
+    by_lane = {g.lane: (cell, g) for cell, g in guesses.items()}
+    for ln in draft.LANES:
+        if ln in by_lane:
+            cell, g = by_lane[ln]
+            cid, locked = enemies.get(cell, (0, False))
+            t.add_row(POSITION_LABEL.get(ln, ln), await ctx.static.champ_name(cid) if cid else "?",
+                      ("likely" if g.sure else "best guess") + ("" if locked else ", not locked"))
+        else:
+            t.add_row(POSITION_LABEL.get(ln, ln), Text("not picked yet", style="dim"), "")
+    parts.append(t)
+    parts.append(Text(""))
+    if picks:
+        parts.append(render.suggestions_text(picks, info))
+    else:
+        parts.append(Text(f"No champions to suggest for {info.get('label') or 'you'} "
+                          "(none of yours fit, or they're banned/taken).", style="yellow"))
+    need = info.get("need") or []
+    if need:
+        words = {"magic": "magic damage", "physical": "physical damage", "frontline": "a frontline",
+                 "cc": "more crowd control"}
+        parts.append(Text("Your team could use " + ", ".join(words[n] for n in need) + ".", style="cyan"))
+    elif info.get("allies", 0) < 2:
+        parts.append(Text("Few teammates have picked yet, so this is mostly your comfort picks.", style="dim"))
+    parts.append(Text("Lanes are guessed from each champion's usual lanes (Smite = jungle). Picks weigh "
+                      "your mastery, the lane and your team's needs - the client has no win-rate data. "
+                      "`suggest <lane>` for another lane.", style="dim"))
+    return Group(*parts)
+
+
 @command("champs", "champs [lane]",
          "Champions you can pick for a lane - no lane: the lane(s) you chose (champ select / lobby roles / Swiftplay picks)",
          group="Champ select", aliases=("pool", "mychamps", "canplay", "lanechamps"))

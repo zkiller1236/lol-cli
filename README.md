@@ -106,6 +106,20 @@ Store: `lol store --affordable`, then `lol buy <champion>` shows a preview and
 
 Debug: `lol api GET /lol-gameflow/v1/session`, `python tools/dump_endpoints.py perks`.
 
+## Enemy lanes and pick suggestions
+
+In champ select on Summoner's Rift, each visible enemy champion gets a guessed
+lane (`MID?` = best guess, no `?` = it's the champion's main lane, or it has
+Smite and goes jungle). Before you lock in, the middle panel suggests a few picks
+for your lane. `suggest` (also `who`, `recommend`) shows every enemy lane and up to 8
+picks with the reasons; `suggest top` checks another lane.
+
+Suggestions weigh your mastery, how well the champion fits the lane, what your
+team still lacks (AP vs AD damage, a frontline, crowd control) and ranged vs
+melee against your guessed lane opponent. It all uses the client's own data, and
+the client has no win-rate or matchup statistics, so these aren't counter-picks
+in the op.gg sense.
+
 ## Roadmap
 - Rune page editor (build pages from scratch in the CLI)
 - Per-champion presets (runes/spells/skin)

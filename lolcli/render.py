@@ -384,7 +384,7 @@ async def _ban_strip(st: Static, ids: list[int], slots: int, right: bool) -> Tex
 
 
 async def _player_row(s: dict, st: Static, p: dict, idx: int, me: int, in_prog: list[dict],
-                      ally: bool) -> tuple[Text, Text, str]:
+                      ally: bool, guess=None) -> tuple[Text, Text, str]:
     """Two lines for one team slot (champion / lane + player + spells) and its row style."""
     cell = p.get("cellId")
     cid = p.get("championId") or 0
@@ -405,6 +405,9 @@ async def _player_row(s: dict, st: Static, p: dict, idx: int, me: int, in_prog: 
     t.append("\n")
     if lane:
         t.append(SHORT_LANE.get((p.get("assignedPosition") or "").upper(), lane.upper()) + "  ", style="cyan")
+    elif guess:   # enemy lanes are hidden: our guess from the champion's usual lanes
+        t.append(SHORT_LANE.get(guess.lane, guess.lane) + ("" if guess.sure else "?") + "  ",
+                 style="magenta" if guess.sure else "dim magenta")
     # names only when the client provides them (ranked stays anonymous; never looked up)
     name = p.get("gameName") or (f"Player {idx + 1}" if ally else f"Enemy {idx + 1}")
     t.append(name + (" (you)" if cell == me else ""), style="bold green" if cell == me else "dim")
@@ -415,12 +418,14 @@ async def _player_row(s: dict, st: Static, p: dict, idx: int, me: int, in_prog: 
     return t, spells, style
 
 
-async def _team(s: dict, st: Static, team: list[dict], me: int, in_prog: list[dict], ally: bool) -> Table:
+async def _team(s: dict, st: Static, team: list[dict], me: int, in_prog: list[dict], ally: bool,
+                guesses: dict | None = None) -> Table:
     from rich import box
     t = Table(box=box.ROUNDED, show_header=False, show_lines=True, expand=True, padding=(0, 1),
               title="YOUR TEAM" if ally else "ENEMY TEAM", title_style="bold blue" if ally else "bold red",
               title_justify="left" if ally else "right", border_style="blue" if ally else "red")
-    rows = [await _player_row(s, st, p, i, me, in_prog, ally) for i, p in enumerate(team)]
+    rows = [await _player_row(s, st, p, i, me, in_prog, ally, (guesses or {}).get(p.get("cellId")))
+            for i, p in enumerate(team)]
     has_spells = any(r[1].plain for r in rows)
     if not ally and has_spells:
         t.add_column(no_wrap=True)
@@ -491,9 +496,19 @@ async def champ_select(s: dict, st: Static) -> Group:
                 await _ban_strip(st, enemy_b, ban_slots, True) if ban_slots else Text(""))
 
     # ---- columns
+    guesses, picks, info = {}, [], {}
+    try:
+        from . import draft
+        if draft.lanes_matter(s):
+            guesses, picks, info = await draft.context(st.lcu, st, s, limit=4)
+    except Exception:
+        pass
     allies = await _team(s, st, s.get("myTeam") or [], me, in_prog, True)
-    enemies = await _team(s, st, s.get("theirTeam") or [], me, in_prog, False)
+    enemies = await _team(s, st, s.get("theirTeam") or [], me, in_prog, False, guesses)
     center = [await _guide(s, st, me, ph, in_prog, my_turn)]
+    my_pick = next((a for a in acts if a.get("actorCellId") == me and a.get("type") == "pick"), None)
+    if picks and my_pick and not my_pick.get("completed") and not s.get("allowSubsetChampionPicks"):
+        center += [Text(""), suggestions_text(picks, info, compact=True)]
     opts = await champ_options(s, st, me)
     if opts is not None:
         center += [Text(""), opts]
@@ -576,3 +591,30 @@ def honor_ballot(cands, votes: int) -> Text:
         out.append("\n")
     out.append("`honor <name | champ | lane | top frag | #>`, `honor skip` to finish", style="dim")
     return out
+
+
+def suggestions_text(picks, info: dict, compact: bool = False) -> Text:
+    """'Suggested: Lux (M3, AP - team is mostly AD) · Ahri · ...'"""
+    t = Text()
+    label = info.get("label") or ""
+    t.append(f"Suggested {label + ' ' if label and label != '-' else ''}picks", style="bold")
+    opp = info.get("opponent")
+    if opp:
+        t.append(f"  (vs {opp[2]}{'' if opp[1] else '?'})", style="dim")
+    t.append(":\n" if not compact else ":  ")
+    for i, p in enumerate(picks):
+        if compact:
+            if i:
+                t.append(" · ", style="dim")
+            t.append(p.name, style="bold green" if i == 0 else "green")
+            if p.reasons:
+                t.append(f" ({p.reasons[0]})", style="dim")
+        else:
+            t.append(f"  {i + 1}. ", style="dim")
+            t.append(p.name, style="bold green")
+            if p.reasons:
+                t.append("  " + ", ".join(p.reasons), style="dim")
+            t.append("\n")
+    if compact:
+        t.append("\n`suggest` explains why", style="dim")
+    return t
